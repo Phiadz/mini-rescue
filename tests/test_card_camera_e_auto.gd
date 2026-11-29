@@ -476,6 +476,25 @@ func _test_card_draft_no_inner_overflow_and_responsive() -> void:
 			if pad == null or pad.size.y > b.size.y + 1.0 or pad.size.x > b.size.x + 1.0:
 				no_card_overflow = false
 		_check(no_card_overflow, "ở %dx%d nội dung 3 dòng phần thưởng nằm trọn trong viền từng thẻ" % [res.x, res.y])
+		# The 1920×1200 logical viewport is drawn at 2/3 scale in the default window.
+		var window_scale := 2.0 / 3.0 if res == Vector2i(1920, 1200) else 1.0
+		var readable_labels := 0
+		var readable := true
+		for node in grid.find_children("*", "Label", true, false):
+			var label := node as Label
+			if label.text not in ["CHỌN", "Đèn giao thông", "TIẾP TẾ ĐƯỜNG BỘ KHẨN CẤP", "+60"]:
+				continue
+			readable_labels += 1
+			var font := label.get_theme_font("font") as FontFile
+			readable = readable and label.get_theme_font_size("font_size") * window_scale >= 14.0
+			if font == null:
+				readable = false
+				continue
+			readable = readable and font.get_font_name() == "Be Vietnam Pro" and font.multichannel_signed_distance_field
+			for index in range(label.text.length()):
+				readable = readable and font.has_char(label.text.unicode_at(index))
+		_check(readable_labels >= 4 and readable,
+				"ở %dx%d chữ trên thẻ đạt ít nhất 14 px và dùng font MSDF đủ ký tự" % [res.x, res.y])
 
 	sub_vp.queue_free()
 	await _frames(1)

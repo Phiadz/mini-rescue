@@ -289,7 +289,6 @@ func _build_shell() -> void:
 	_eyebrow_label.text = "C H I   V I Ệ N   Đ Ợ T   M Ớ I"
 	_eyebrow_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_eyebrow_label.add_theme_font_override("font", FONT_BOLD)
-	_eyebrow_label.add_theme_font_size_override("font_size", 15)
 	_eyebrow_label.add_theme_color_override("font_color", COLOR_CYAN)
 	_eyebrow_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header.add_child(_eyebrow_label)
@@ -298,7 +297,6 @@ func _build_shell() -> void:
 	_title_label.text = "CHỌN 1 THẺ NÂNG CẤP"
 	_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title_label.add_theme_font_override("font", FONT_BOLD)
-	_title_label.add_theme_font_size_override("font_size", 36)
 	_title_label.add_theme_color_override("font_color", COLOR_INK)
 	_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header.add_child(_title_label)
@@ -318,7 +316,6 @@ func _build_shell() -> void:
 	_error_label = Label.new()
 	_error_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_error_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_error_label.add_theme_font_size_override("font_size", 16)
 	_error_label.add_theme_color_override("font_color", COLOR_INK)
 	_error_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_error_banner.add_child(_error_label)
@@ -334,7 +331,6 @@ func _build_shell() -> void:
 	_footer_label = Label.new()
 	_footer_label.text = "Chọn 1 thẻ duy nhất để nhận toàn bộ gói và bắt đầu đợt tiếp theo"
 	_footer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_footer_label.add_theme_font_size_override("font_size", 15)
 	_footer_label.add_theme_color_override("font_color", COLOR_MUTED)
 	_footer_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root_vbox.add_child(_footer_label)
@@ -631,7 +627,6 @@ func _create_card_node(data: Dictionary) -> void:
 	title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	title_lbl.add_theme_font_override("font", FONT_BOLD)
-	title_lbl.add_theme_font_size_override("font_size", 21)
 	title_lbl.add_theme_color_override("font_color", COLOR_INK if not is_disabled else (COLOR_ERROR if not is_valid else COLOR_MUTED))
 	title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox.add_child(title_lbl)
@@ -667,7 +662,7 @@ func _create_card_node(data: Dictionary) -> void:
 		err_lbl.text = String(data.error)
 		err_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		err_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		err_lbl.add_theme_font_size_override("font_size", 14)
+		err_lbl.add_theme_font_size_override("font_size", 21)
 		err_lbl.add_theme_color_override("font_color", COLOR_ERROR)
 		err_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		rewards_list.add_child(err_lbl)
@@ -680,7 +675,6 @@ func _create_card_node(data: Dictionary) -> void:
 	cta_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	cta_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	cta_label.add_theme_font_override("font", FONT_BOLD)
-	cta_label.add_theme_font_size_override("font_size", 15)
 	cta_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cta_pill.add_child(cta_label)
 	vbox.add_child(cta_pill)
@@ -745,7 +739,8 @@ func _build_reward_row(item: Dictionary, card_disabled: bool) -> Dictionary:
 	var name_lbl := Label.new()
 	name_lbl.text = String(meta.label)
 	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	name_lbl.add_theme_font_size_override("font_size", 16)
+	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	name_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	name_lbl.add_theme_color_override("font_color", COLOR_INK if not (card_disabled or item_maxed) else COLOR_MUTED)
 	name_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(name_lbl)
@@ -770,7 +765,6 @@ func _build_reward_row(item: Dictionary, card_disabled: bool) -> Dictionary:
 	else:
 		qty_lbl.text = "+%d" % amount
 	qty_lbl.add_theme_font_override("font", FONT_BOLD)
-	qty_lbl.add_theme_font_size_override("font_size", 16)
 	qty_lbl.add_theme_color_override("font_color", row_accent if not (card_disabled or item_maxed) else COLOR_MUTED)
 	qty_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	badge.add_child(qty_lbl)
@@ -1045,17 +1039,16 @@ func _update_responsive_layout() -> void:
 	_cards_grid.add_theme_constant_override("v_separation", v_sep)
 
 	var avail_w := maxf(280.0, vp.x - float(pad_x * 2) - float(h_sep * (cols - 1)))
-	var max_card_w := 385.0 * maxf(ui_scale, vp.x / 1920.0 * 0.92)
-	var card_w := clampf(floorf(avail_w / float(cols)), 180.0 * ui_scale, max_card_w)
+	var card_w := minf(floorf(avail_w / float(cols)), 420.0 * vp.x / 1920.0 if cols == 4 else 420.0 * ui_scale)
 	var base_card_h := floorf(vp.y * (0.39 if cols == 4 else 0.31))
 
 	var inner_pad := maxi(10, int(roundf(20.0 * ui_scale)))
 	var emblem_outer := roundf(88.0 * ui_scale)
 	var emblem_inner := roundf(64.0 * ui_scale)
-	var card_title_fs := maxi(13, int(roundf(21.0 * ui_scale)))
-	var row_fs := maxi(11, int(roundf(16.0 * ui_scale)))
-	var cta_fs := maxi(11, int(roundf(15.0 * ui_scale)))
-	var cta_h := maxf(26.0, roundf(38.0 * ui_scale))
+	var card_title_fs := maxi(17, roundi(28.0 * ui_scale))
+	var row_fs := maxi(14, roundi(24.0 * ui_scale))
+	var cta_fs := maxi(14, roundi(22.0 * ui_scale))
+	var cta_h := maxf(30.0, roundf(44.0 * ui_scale))
 	var mini_sz := maxf(18.0, roundf(26.0 * ui_scale))
 	var vbox_sep := maxi(6, int(roundf(14.0 * ui_scale)))
 	var row_sep := maxi(6, int(roundf(10.0 * ui_scale)))
@@ -1095,11 +1088,11 @@ func _update_responsive_layout() -> void:
 		slot.modulate = Color(1.0, 1.0, 1.0, 0.56 if card.disabled and not is_locked() else 1.0)
 
 	if _eyebrow_label != null:
-		_eyebrow_label.add_theme_font_size_override("font_size", maxi(11, int(roundf(15.0 * ui_scale))))
+		_eyebrow_label.add_theme_font_size_override("font_size", cta_fs)
 	if _title_label != null:
-		_title_label.add_theme_font_size_override("font_size", maxi(20, int(roundf(36.0 * ui_scale))))
+		_title_label.add_theme_font_size_override("font_size", maxi(24, roundi(40.0 * ui_scale)))
 	if _error_label != null:
-		_error_label.add_theme_font_size_override("font_size", maxi(12, int(roundf(16.0 * ui_scale))))
+		_error_label.add_theme_font_size_override("font_size", row_fs)
 	if _footer_label != null:
-		_footer_label.add_theme_font_size_override("font_size", maxi(11, int(roundf(15.0 * ui_scale))))
+		_footer_label.add_theme_font_size_override("font_size", cta_fs)
 		_footer_label.visible = vp.y >= 620.0
