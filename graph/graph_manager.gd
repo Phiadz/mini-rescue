@@ -22,7 +22,7 @@ const HIGHWAY_SAMPLE_STEP_CELLS := 0.25
 
 var _editing_infrastructure := false  # inventory and graph signals are synchronous
 var _traffic_lights := {}
-var _placed_rings := {}      # original junction id -> footprint, ports and suspended edges
+var _placed_rings := {}      # center road id -> footprint, ports and suspended edges
 var _ring_footprint := {}   # reserved cell -> original junction id
 var _highways := {}
 var _highway_adj := {}
@@ -348,8 +348,9 @@ func _remove_road(cell: Vector2i) -> bool:
 	if _ring_footprint.has(cell):
 		var center: int = _ring_footprint[cell]
 		var original: bool = id == center or not _placed_rings[center].created.has(id)
+		var center_created: bool = _placed_rings[center].center_created
 		_remove_roundabout(center)
-		if not original:
+		if not original or center_created:
 			return true
 	for route_id in _highway_adj.get(id, []).duplicate():
 		_remove_highway(route_id)
@@ -889,7 +890,7 @@ func _allows_ring_port(cell: Vector2i) -> bool:
 		return true
 	var center: int = _ring_footprint[cell]
 	var id := road_at(cell)
-	return id != center and not _placed_rings[center].created.has(id)
+	return id != center and _placed_rings[center].nodes.has(id)
 
 
 func _can_connect_ring_cells(a: Vector2i, b: Vector2i) -> bool:
@@ -906,25 +907,33 @@ func _roundabout_cells(center: Vector2i) -> Array[Vector2i]:
 
 
 func get_roundabout_placement_error(junction_id: int) -> String:
-	if not _nodes.has(junction_id) or _nodes[junction_id].kind != Types.NodeKind.ROAD or has_traffic_light(junction_id):
-		return "Chọn nút giao đường và gỡ đèn trước."
-	var center := cell_of(_nodes[junction_id].pos)
-	var branches: Array = _adj[junction_id]
-	if branches.size() < 3:
-		return "Cần nút giao có ít nhất 3 nhánh đường."
+	if not _nodes.has(junction_id) or _nodes[junction_id].kind != Types.NodeKind.ROAD:
+		return "Chọn một ô trống hợp lệ để đặt bùng binh."
+	return get_roundabout_placement_error_at(cell_of(_nodes[junction_id].pos))
+
+
+func get_roundabout_placement_error_at(center: Vector2i) -> String:
+	if not _in_grid(center):
+		return "Tâm bùng binh nằm ngoài bản đồ."
+	var junction_id := road_at(center)
+	var branches: Array = _adj.get(junction_id, []).duplicate() if junction_id != -1 else []
+	if junction_id != -1 and branches.size() < 3:
+		return "Chọn ô trống hoặc nút giao có ít nhất 3 nhánh."
+	if junction_id != -1 and has_traffic_light(junction_id):
+		return "Gỡ đèn giao thông khỏi ô giữa trước."
 	if branches.size() > 4:
 		return "Bùng binh hỗ trợ tối đa 4 nhánh."
 	if _ring_footprint.has(center):
-		return "Nút này đã nằm trong bùng binh."
+		return "Ô này đã nằm trong bùng binh."
 	if _gate_cells.has(center):
 		return "Không thể đặt tại cổng."
-	if not _highway_adj.get(junction_id, []).is_empty() or not _fadj.get(junction_id, []).is_empty():
-		return "Gỡ cầu cao tốc hoặc tàu phao khỏi nút giao trước."
+	if junction_id != -1 and (not _highway_adj.get(junction_id, []).is_empty() or not _fadj.get(junction_id, []).is_empty()):
+		return "Gỡ cầu cao tốc hoặc tàu phao khỏi ô giữa trước."
 	var ports := {}
 	for eid in branches:
 		var port := get_edge(eid).other_end(junction_id)
 		if not _nodes.has(port) or _nodes[port].kind != Types.NodeKind.ROAD or not _next_to(center, cell_of(_nodes[port].pos)):
-			return "Mỗi nhánh phải nối trực tiếp với ô đường kề bên."
+			return "Các đường hiện có phải nối trực tiếp với ô giữa."
 		ports[port] = true
 	var cells := _roundabout_cells(center)
 	cells.append(center)
@@ -943,11 +952,17 @@ func get_roundabout_placement_error(junction_id: int) -> String:
 		if cell == center or occupant == -1:
 			continue
 		if not ports.has(occupant) or has_traffic_light(occupant):
-			return "Dọn đường hoặc đèn trong vùng 3×3; chỉ giữ các nhánh nối trực tiếp."
+			return "Dọn đường hoặc đèn trong vùng 3×3; chỉ giữ đường nối trực tiếp vào ô giữa."
+		if not _highway_adj.get(occupant, []).is_empty() or not _fadj.get(occupant, []).is_empty():
+			return "Gỡ cầu cao tốc hoặc tàu phao khỏi vùng 3×3 trước."
 		for eid in _adj[occupant]:
 			if ports.has(get_edge(eid).other_end(occupant)):
 				return "Các nhánh trong vùng 3×3 không được nối vòng với nhau."
 	return ""
+
+
+func can_place_roundabout_at(center: Vector2i) -> bool:
+	return get_roundabout_placement_error_at(center).is_empty()
 
 
 func can_place_roundabout(junction_id: int) -> bool:
@@ -964,15 +979,31 @@ func ferry_endpoint_position(cell: Vector2i) -> Vector2:
 
 
 func place_roundabout(junction_id: int) -> bool:
-	return can_place_roundabout(junction_id) and _place_item(ITEM_ROUNDABOUT, _commit_roundabout.bind(junction_id)) != -1
-
-
-func _commit_roundabout(junction_id: int) -> int:
 	if not can_place_roundabout(junction_id):
+		return false
+	return place_roundabout_at(cell_of(_nodes[junction_id].pos))
+
+
+func place_roundabout_at(center: Vector2i) -> bool:
+	return can_place_roundabout_at(center) and _place_item(ITEM_ROUNDABOUT, _commit_roundabout_at.bind(center)) != -1
+
+
+func _commit_roundabout_at(center: Vector2i) -> int:
+	if not can_place_roundabout_at(center):
 		return -1
-	var center := cell_of(_nodes[junction_id].pos)
+	var junction_id := road_at(center)
+	var center_created := junction_id == -1
+	if center_created:
+		junction_id = _add_road(center, false)
 	var cells := _roundabout_cells(center)
-	var ring := {center = cell_center(center), nodes = [], edges = [], created = [], original = _adj[junction_id].duplicate()}
+	var ring := {
+		center = cell_center(center),
+		nodes = [],
+		edges = [],
+		created = [],
+		original = _adj[junction_id].duplicate(),
+		center_created = center_created,
+	}
 	for cell in cells:
 		var id := road_at(cell)
 		if id == -1:
@@ -1020,12 +1051,29 @@ func _remove_roundabout(junction_id: int) -> bool:
 		get_edge(eid).suspended = false
 	for id in ring.nodes:
 		_ring_footprint.erase(cell_of(_nodes[id].pos))
+	var replacement_anchors: Array[int] = [junction_id]
+	if ring.center_created:
+		replacement_anchors.clear()
 	for id in ring.created:
+		for eid in _adj[id].duplicate():
+			if ring.edges.has(eid):
+				continue
+			var other := get_edge(eid).other_end(id)
+			if not replacement_anchors.has(other):
+				replacement_anchors.append(other)
+			_unlink(eid)
 		_unlink_road_from_water(id)
 		_nodes.erase(id)
 		_adj.erase(id)
 	_ring_footprint.erase(cell_of(_nodes[junction_id].pos))
-	RescueManager.remap_roundabout_vehicles(ring.created, [junction_id])
+	if ring.center_created:
+		for eid in _adj[junction_id].duplicate():
+			_unlink(eid)
+		_unlink_road_from_water(junction_id)
+		_nodes.erase(junction_id)
+		_adj.erase(junction_id)
+	if not replacement_anchors.is_empty():
+		RescueManager.remap_roundabout_vehicles(ring.created, replacement_anchors)
 	for eid in ring.edges:
 		EventBus.edge_removed.emit(eid)
 	for eid in ring.original:
@@ -1085,17 +1133,28 @@ func _highway_endpoint_tangent(node_id: int, desired: Vector2, at_start: bool) -
 		return desired.normalized()
 	if candidates.size() == 1:
 		return -candidates[0] if at_start else candidates[0]
-	if candidates.size() == 2:
-		var through := candidates[1] - candidates[0]
-		if through.is_zero_approx():
-			through = candidates[0]
-		through = through.normalized()
-		return through if through.dot(desired) >= 0.0 else -through
-	var tangent := candidates[0]
-	for candidate in candidates:
-		if candidate.dot(desired) > tangent.dot(desired):
-			tangent = candidate
-	return tangent
+	var through := Vector2.ZERO
+	var most_opposed := INF
+	for i in candidates.size():
+		for j in range(i + 1, candidates.size()):
+			var opposition := candidates[i].dot(candidates[j])
+			if opposition < most_opposed:
+				most_opposed = opposition
+				through = candidates[j] - candidates[i]
+	if through.is_zero_approx():
+		var best_alignment := -INF
+		for candidate in candidates:
+			var alignment := candidate.dot(desired)
+			if alignment > best_alignment:
+				best_alignment = alignment
+				through = candidate
+	through = through.normalized()
+	if through.x < 0.0 or (is_zero_approx(through.x) and through.y < 0.0):
+		through = -through
+	var ramp := through.orthogonal()
+	if ramp.dot(desired) < 0.0:
+		ramp = -ramp
+	return ramp
 
 
 func place_highway(start: Vector2i, end: Vector2i) -> int:

@@ -43,19 +43,28 @@ var _rails_dirty := true
 var _road_sig := PackedInt64Array()  # cạnh, hai đầu, trạng thái lần dựng trước: không đổi thì khỏi dựng lại (vd. nhà mới mọc)
 var _casing_ci: Node2D
 var _rails_ci: Node2D
-# Thứ tự vẽ (z_index): nền Terrain -20, lớp lũ FloodOverlay -19 (main.tscn), đường chìm SUNK_Z, ca-nô luồn dưới cầu
-# RescueManager.BOAT_UNDER_Z, rồi đường thường (lớp này, z 0), điểm, xe. Bản đồ kiểu lưới: đường ngập sâu vẽ ở lớp con
-# _sunk nên ca-nô hiện trên đường chìm nhưng luồn dưới cầu (đường chưa ngập sâu trên mặt nước).
+# Thứ tự vẽ: nền/lũ, đường thường và điểm, highway trên điểm, xe trên highway.
 const SUNK_Z := -8
 var _sunk: Node2D
 var _highway_layer: Node2D
 
 const CASING_WIDTH := 26.0  # đường chiếm khoảng nửa ô như Mini Motorways (trước 32/28, đè gần kín lô đất của nhà)
 const ROAD_WIDTH := 22.0
-const HIGHWAY_SHADOW := Color("#466170")
-const HIGHWAY_RAIL := Color("#344d61")
-const HIGHWAY_SURFACE := Color("#c1d7e8")
-const HIGHWAY_MARK := Color("#f6fbff")
+const HIGHWAY_BASE_WIDTH := 23.0
+const HIGHWAY_SURFACE_WIDTH := 16.0
+const HIGHWAY_PIER_SPACING := 190.0
+const HIGHWAY_PIER_HEIGHT := 24.0
+const HIGHWAY_RAMP_LENGTH := 54.0
+const HIGHWAY_LANDING_DEPTH := ROAD_WIDTH * 0.5
+const HIGHWAY_LANDING_RATIO := 0.04
+const HIGHWAY_MERGE_LENGTH := HIGHWAY_LANDING_DEPTH + HIGHWAY_BASE_WIDTH * 0.5 + 2.0
+const HIGHWAY_SHADOW := Color(0.09, 0.15, 0.19, 0.15)
+const HIGHWAY_UNDERSIDE := Color(0.12, 0.21, 0.27, 0.58)
+const HIGHWAY_RAIL := Color(0.20, 0.30, 0.38, 0.76)
+const HIGHWAY_SURFACE := Color(0.76, 0.84, 0.89, 0.78)
+const HIGHWAY_MARK := Color(0.97, 0.99, 1.0, 0.92)
+const HIGHWAY_TOP_EDGE := Color(0.91, 0.97, 1.0, 0.74)
+const HIGHWAY_BOTTOM_EDGE := Color(0.22, 0.35, 0.43, 0.8)
 const MARK_WIDTH := 2.0
 const SHALLOW_MARK_WIDTH := 4.0
 const DASH := 8.0
@@ -67,6 +76,7 @@ const CURVE_STEPS := 6  # số đoạn thẳng xấp xỉ mỗi nửa đường 
 func _ready() -> void:
 	_highway_layer = Node2D.new()
 	_highway_layer.name = "Highways"
+	_highway_layer.z_index = 1
 	_highway_layer.draw.connect(_draw_highways)
 	add_child(_highway_layer)
 	_sunk = Node2D.new()
@@ -141,17 +151,206 @@ func _draw_sunk() -> void:
 
 func _draw_highways() -> void:
 	for route_id in GraphManager.get_highway_ids():
-		var points: PackedVector2Array = GraphManager.get_highway_route(route_id).points
-		var shadow := points.duplicate()
-		for i in shadow.size():
-			shadow[i] += Vector2(0.0, 4.0)
-		_highway_layer.draw_polyline(shadow, HIGHWAY_SHADOW, CASING_WIDTH, true)
-		_highway_layer.draw_polyline(points, HIGHWAY_RAIL, CASING_WIDTH, true)
-		_highway_layer.draw_polyline(points, HIGHWAY_SURFACE, ROAD_WIDTH - 3.0, true)
+		var route: Dictionary = GraphManager.get_highway_route(route_id)
+		var route_points: PackedVector2Array = route.points
+		var points := _trim_highway_endpoints(route_points)
+		if points.size() < 2:
+			continue
+		_draw_highway_supports(points)
+		_highway_layer.draw_polyline(_raised_highway(points, 9.0),
+				HIGHWAY_SHADOW, HIGHWAY_BASE_WIDTH + 4.0, true)
+		_highway_layer.draw_polyline(_raised_highway(points, 5.0),
+				HIGHWAY_UNDERSIDE, HIGHWAY_BASE_WIDTH, true)
+		_highway_layer.draw_polyline(points, HIGHWAY_RAIL, HIGHWAY_BASE_WIDTH, true)
+		_highway_layer.draw_polyline(points, HIGHWAY_SURFACE, HIGHWAY_SURFACE_WIDTH, true)
+		_highway_layer.draw_polyline(_offset_highway(points, -HIGHWAY_SURFACE_WIDTH * 0.5 - 1.2),
+				HIGHWAY_TOP_EDGE, 1.4, true)
+		_highway_layer.draw_polyline(_offset_highway(points, HIGHWAY_SURFACE_WIDTH * 0.5 + 1.2),
+				HIGHWAY_BOTTOM_EDGE, 1.8, true)
 		var markings := PackedVector2Array()
 		_dash_into(markings, points, DASH)
 		if not markings.is_empty():
 			_highway_layer.draw_multiline(markings, HIGHWAY_MARK, MARK_WIDTH, true)
+		_draw_highway_merge(route_points[0])
+		_draw_highway_merge(route_points[-1])
+
+
+static func _trim_highway_endpoints(points: PackedVector2Array) -> PackedVector2Array:
+	if points.size() < 2:
+		return points.duplicate()
+	var total_length := 0.0
+	for i in range(1, points.size()):
+		total_length += points[i - 1].distance_to(points[i])
+	if total_length <= 0.001:
+		return points.duplicate()
+	var trim := minf(HIGHWAY_LANDING_DEPTH, total_length * HIGHWAY_LANDING_RATIO)
+	var end_distance := total_length - trim
+	var trimmed := PackedVector2Array([_point_on_highway(points, trim)])
+	var traversed := 0.0
+	for i in range(1, points.size() - 1):
+		traversed += points[i - 1].distance_to(points[i])
+		if traversed > trim and traversed < end_distance:
+			trimmed.append(points[i])
+	trimmed.append(_point_on_highway(points, end_distance))
+	return trimmed
+
+
+static func _point_on_highway(points: PackedVector2Array, distance: float) -> Vector2:
+	var remaining := distance
+	for i in range(1, points.size()):
+		var segment_length := points[i - 1].distance_to(points[i])
+		if segment_length <= 0.001:
+			continue
+		if segment_length >= remaining:
+			return points[i - 1].lerp(points[i], remaining / segment_length)
+		remaining -= segment_length
+	return points[-1]
+
+
+func _draw_highway_merge(position: Vector2) -> void:
+	_ensure()
+	for stroke in _strokes:
+		var points: PackedVector2Array = stroke.points
+		var nearest := _closest_highway_merge_point(points, position)
+		if nearest.segment_index < 0 or nearest.distance > HIGHWAY_LANDING_DEPTH:
+			continue
+		for direction in [-1, 1]:
+			var arm := _highway_merge_arm_at(points, nearest.segment_index, nearest.point, direction)
+			if arm.size() < 2:
+				continue
+			var runs: Array = [arm]
+			if bridges:
+				runs = _highway_merge_land_runs(arm, Callable(self, "_over_water"))
+			for run in runs:
+				if run.size() < 2:
+					continue
+				var state: int = stroke.state
+				_highway_layer.draw_polyline(run, _casing(state), CASING_WIDTH, true)
+				_highway_layer.draw_polyline(run, _fill(state), ROAD_WIDTH, true)
+				var markings := PackedVector2Array()
+				_dash_into(markings, run, _dash_len(state))
+				if not markings.is_empty():
+					_highway_layer.draw_multiline(markings, _mark_color(state), MARK_WIDTH, true)
+
+
+static func _highway_merge_land_runs(points: PackedVector2Array, is_over_water: Callable) -> Array:
+	var runs: Array = []
+	var run := PackedVector2Array()
+	for i in range(1, points.size()):
+		var a := points[i - 1]
+		var b := points[i]
+		var segment_length := a.distance_to(b)
+		if segment_length <= 0.001:
+			continue
+		var steps := maxi(1, ceili(segment_length))
+		for step in range(steps + 1):
+			if i > 1 and step == 0:
+				continue
+			var point := a.lerp(b, float(step) / steps)
+			var over_water: bool = is_over_water.call(point)
+			if over_water:
+				if run.size() >= 2:
+					runs.append(run)
+				run = PackedVector2Array()
+			elif run.is_empty() or run[-1].distance_to(point) > 0.001:
+				run.append(point)
+	if run.size() >= 2:
+		runs.append(run)
+	return runs
+
+
+static func _closest_highway_merge_point(points: PackedVector2Array, position: Vector2) -> Dictionary:
+	var nearest := {point = Vector2.ZERO, distance = INF, segment_index = -1}
+	for i in range(1, points.size()):
+		var candidate := Geometry2D.get_closest_point_to_segment(position, points[i - 1], points[i])
+		var distance := candidate.distance_to(position)
+		if distance < nearest.distance:
+			nearest = {point = candidate, distance = distance, segment_index = i - 1}
+	return nearest
+
+
+static func _highway_merge_arm_at(points: PackedVector2Array, segment_index: int,
+		start_position: Vector2, direction: int) -> PackedVector2Array:
+	var arm := PackedVector2Array([start_position])
+	var remaining := HIGHWAY_MERGE_LENGTH
+	var i := segment_index + 1 if direction > 0 else segment_index
+	while i >= 0 and i < points.size():
+		var next := points[i]
+		var segment_length := arm[-1].distance_to(next)
+		if segment_length <= 0.001:
+			i += direction
+			continue
+		if segment_length >= remaining:
+			arm.append(arm[-1].lerp(next, remaining / segment_length))
+			break
+		arm.append(next)
+		remaining -= segment_length
+		i += direction
+	return arm
+
+
+func _draw_highway_supports(points: PackedVector2Array) -> void:
+	var distance_to_pier := HIGHWAY_PIER_SPACING * 0.5
+	var traversed := 0.0
+	for i in range(1, points.size()):
+		var a := points[i - 1]
+		var b := points[i]
+		var segment_length := a.distance_to(b)
+		if segment_length <= 0.001:
+			continue
+		while distance_to_pier <= traversed + segment_length:
+			var t := (distance_to_pier - traversed) / segment_length
+			var position := a.lerp(b, t)
+			if position.distance_to(points[0]) > 42.0 and position.distance_to(points[-1]) > 42.0 \
+					and not _near_map_point(position):
+				_draw_highway_pier(position)
+			distance_to_pier += HIGHWAY_PIER_SPACING
+		traversed += segment_length
+
+
+func _draw_highway_pier(position: Vector2) -> void:
+	var top := position + Vector2(0.0, 7.0)
+	var foot := position + Vector2(0.0, HIGHWAY_PIER_HEIGHT)
+	_highway_layer.draw_line(top + Vector2(4.0, 3.0), foot + Vector2(4.0, 3.0),
+			Color(0.09, 0.15, 0.19, 0.14), 7.0, true)
+	_highway_layer.draw_line(top, foot, Color(0.22, 0.35, 0.43, 0.72), 5.0, true)
+	_highway_layer.draw_line(top + Vector2(-1.0, 0.0), foot + Vector2(-1.0, 0.0),
+			Color(0.91, 0.97, 1.0, 0.62), 1.2, true)
+	_highway_layer.draw_line(foot + Vector2(-6.0, 0.0), foot + Vector2(6.0, 0.0),
+			Color(0.18, 0.29, 0.36, 0.72), 3.0, true)
+
+
+func _near_map_point(position: Vector2) -> bool:
+	for id in GraphManager.get_node_ids():
+		var node := GraphManager.get_map_node(id)
+		if node != null and position.distance_to(node.pos) < 52.0:
+			return true
+	return false
+
+
+func _raised_highway(points: PackedVector2Array, height: float) -> PackedVector2Array:
+	var distances := PackedFloat32Array()
+	distances.append(0.0)
+	for i in range(1, points.size()):
+		distances.append(distances[-1] + points[i - 1].distance_to(points[i]))
+	var total_length := distances[-1]
+	var raised := PackedVector2Array()
+	for i in points.size():
+		var from_start := distances[i]
+		var from_end := total_length - from_start
+		var lift := clampf(minf(from_start, from_end) / HIGHWAY_RAMP_LENGTH, 0.0, 1.0)
+		raised.append(points[i] + Vector2(0.0, height * lift))
+	return raised
+
+
+func _offset_highway(points: PackedVector2Array, amount: float) -> PackedVector2Array:
+	var offset_points := PackedVector2Array()
+	for i in points.size():
+		var previous := points[maxi(i - 1, 0)]
+		var next := points[mini(i + 1, points.size() - 1)]
+		var tangent := previous.direction_to(next)
+		offset_points.append(points[i] + tangent.orthogonal() * amount)
+	return offset_points
 
 
 func _redraw() -> void:
@@ -393,6 +592,15 @@ func _fill(state: int) -> Color:
 		Types.EdgeState.DEEP:
 			return deep_fill
 	return DRY_COLOR
+
+
+func _mark_color(state: int) -> Color:
+	match state:
+		Types.EdgeState.SHALLOW:
+			return SHALLOW_MARK_COLOR
+		Types.EdgeState.DEEP:
+			return deep_mark
+	return DRY_MARK_COLOR
 
 
 # Chọn màu đường ngập sâu theo khóa "terrain" của bản đồ (gọi lại nhiều lần vẫn vậy).

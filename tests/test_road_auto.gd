@@ -2,9 +2,11 @@ extends Node
 # Test tự động cho đường theo ô: ô đường, đoạn, hạn mức, lũ theo đoạn, xe hai làn.
 # Chạy headless (từ thư mục project):
 #   Godot_v4.7.2-stable_win64_console.exe --headless --fixed-fps 60 --path . res://tests/test_road_auto.tscn
+# Chỉ test hình học highway: thêm "-- highway_only" vào cuối lệnh.
 # Thoát với mã 0 nếu mọi kiểm tra đạt, 1 nếu có kiểm tra trượt.
 
 const FIXTURE_MAP := 'res://data/map_01.json'  # bản đồ cố định cho test
+const EDGE_LAYER_SCRIPT = preload('res://graph/edge_layer.gd')
 const HUB := 0        # Kho Bắc, ô (5, 3)
 const MARKET := 3     # Khu Chợ Cũ, ô (10, 5)
 const CHAIN: Array[Vector2i] = [Vector2i(6, 3), Vector2i(7, 4), Vector2i(8, 4), Vector2i(9, 5)]
@@ -29,8 +31,15 @@ func _ready() -> void:
 
 
 func _run() -> void:
+	if OS.get_cmdline_user_args().has("highway_only"):
+		_test_highway_endpoints()
+		_test_highway_occlusion()
+		print('\nKết quả: %d đạt, %d trượt' % [_passed, _failed])
+		get_tree().quit(1 if _failed > 0 else 0)
+		return
 	_test_cells()
 	_test_highway_endpoints()
+	_test_highway_occlusion()
 	_test_budget()
 	_test_segments()
 	_test_remove()
@@ -121,6 +130,42 @@ func _test_highway_endpoints() -> void:
 		_check(points[0].is_equal_approx(GraphManager.get_map_node(a).pos)
 				and points[-1].is_equal_approx(GraphManager.get_map_node(b).pos),
 				'hai đầu preview highway khớp chính xác với nút đường')
+		var short_route := PackedVector2Array([
+			Vector2.ZERO, Vector2(50.0, 0.0), Vector2(100.0, 0.0)])
+		var short_rendered: PackedVector2Array = EDGE_LAYER_SCRIPT._trim_highway_endpoints(short_route)
+		_check(absf(short_rendered[0].distance_to(short_route[0]) - 4.0) < 0.1
+				and absf(short_rendered[-1].distance_to(short_route[-1]) - 4.0) < 0.1,
+				"highway ngắn lùi ít hơn để mặt cầu sát điểm nối")
+		var long_route := PackedVector2Array([
+			Vector2.ZERO, Vector2(200.0, 0.0), Vector2(400.0, 0.0)])
+		var long_rendered: PackedVector2Array = EDGE_LAYER_SCRIPT._trim_highway_endpoints(long_route)
+		_check(absf(long_rendered[0].distance_to(long_route[0]) - 11.0) < 0.1
+				and absf(long_rendered[-1].distance_to(long_route[-1]) - 11.0) < 0.1,
+				"highway dài giữ khoảng lùi để không lấn quá sâu vào đường")
+		var junction_stroke := PackedVector2Array([
+			Vector2(-20.0, -20.0), Vector2(-10.0, -8.0),
+			Vector2(10.0, -8.0), Vector2(20.0, -20.0)])
+		var nearest := EDGE_LAYER_SCRIPT._closest_highway_merge_point(
+				junction_stroke, Vector2.ZERO)
+		_check(absf(nearest.distance - 8.0) < 0.1 and nearest.segment_index >= 0,
+				"tìm được nét đường cong gần junction dù không chạy qua đúng tâm")
+		var merge_arm: PackedVector2Array = EDGE_LAYER_SCRIPT._highway_merge_arm_at(
+				junction_stroke, nearest.segment_index, nearest.point, 1)
+		var merge_length := 0.0
+		for i in range(1, merge_arm.size()):
+			merge_length += merge_arm[i - 1].distance_to(merge_arm[i])
+		_check(absf(merge_length - 24.5) < 0.1,
+				"đường thường phủ qua mép đầu cầu để tránh lộ khe")
+		var is_water := func(point: Vector2) -> bool:
+			return absf(point.x) <= 5.0
+		var land_runs: Array = EDGE_LAYER_SCRIPT._highway_merge_land_runs(
+				PackedVector2Array([Vector2(-20.0, 0.0), Vector2(20.0, 0.0)]), is_water)
+		var merge_skips_water := land_runs.size() == 2
+		for land_run in land_runs:
+			for point in land_run:
+				merge_skips_water = merge_skips_water and not is_water.call(point)
+		_check(merge_skips_water,
+				"lớp đường nhập highway được ngắt trên cầu sông")
 		_check((points[1] - points[0]).normalized().dot(Vector2.UP) > 0.95
 				and (points[-1] - points[-2]).normalized().dot(Vector2.DOWN) > 0.95,
 				'hai đầu highway tiếp tuyến trơn với đường đang nối')
@@ -151,6 +196,42 @@ func _test_highway_endpoints() -> void:
 		in_bounds = in_bounds and point.x >= 0.0 and point.y >= 0.0 \
 				and point.x <= map_size.x and point.y <= map_size.y
 	_check(in_bounds, 'curve highway gần mép bản đồ không đi ra ngoài map')
+
+	_fresh()
+	start = Vector2i(4, 11)
+	end = Vector2i(10, 11)
+	a = GraphManager.extend_road(-1, start)
+	GraphManager.extend_road(a, start + Vector2i(-1, 0))
+	GraphManager.extend_road(a, start + Vector2i(1, 0))
+	b = GraphManager.extend_road(-1, end)
+	GraphManager.extend_road(b, end + Vector2i(-1, 0))
+	GraphManager.extend_road(b, end + Vector2i(1, 0))
+	points = GraphManager.get_highway_preview_points(start, end)
+	if points.size() >= 2:
+		var start_tangent := (points[1] - points[0]).normalized()
+		var end_tangent := (points[-1] - points[-2]).normalized()
+		_check(absf(start_tangent.dot(Vector2.RIGHT)) < 0.1
+				and absf(end_tangent.dot(Vector2.RIGHT)) < 0.1,
+				"ramp highway nhập từ bên hông, không chạy thẳng theo đường thông suốt")
+	else:
+		_check(false, 'ramp highway hợp lệ trên đường thông suốt')
+
+
+func _test_highway_occlusion() -> void:
+	print('\n== Xe đi dưới highway')
+	var road_start := Vector2(0.0, 0.0)
+	var road_end := Vector2(100.0, 0.0)
+	var crossing := PackedVector2Array([Vector2(50.0, -100.0), Vector2(50.0, 100.0)])
+	_check(RescueManager._under_highway_crossing(Vector2(50.0, 5.0), road_start, road_end,
+			crossing, 24.0, 54.0), 'xe trong vùng giao cắt được hạ xuống dưới highway')
+	_check(not RescueManager._under_highway_crossing(Vector2(50.0, 26.0), road_start, road_end,
+			crossing, 24.0, 54.0), 'xe hiện lại sau khi ra khỏi vùng cầu')
+	var parallel := PackedVector2Array([Vector2(0.0, -10.0), Vector2(100.0, -10.0)])
+	_check(not RescueManager._under_highway_crossing(Vector2(50.0, -10.0), road_start, road_end,
+			parallel, 24.0, 54.0), 'đường chạy song song không bị coi là chui dưới cầu')
+	var ramp := PackedVector2Array([Vector2(50.0, 0.0), Vector2(50.0, 100.0)])
+	_check(not RescueManager._under_highway_crossing(Vector2(50.0, 0.0), road_start, road_end,
+			ramp, 24.0, 54.0), 'đoạn dốc nối highway không che nhầm xe')
 
 
 func _highway_deviation(points: PackedVector2Array) -> float:

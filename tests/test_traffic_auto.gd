@@ -170,6 +170,25 @@ func _test_ring() -> void:
 	_check(GraphManager.ring_of(west) == -1 and RescueManager.junction_kind(junction) == RescueManager.JUNCTION_YIELD,
 			'sau khi xóa, junction trở lại luật thường')
 
+	GraphManager.load_map(FIXTURE_MAP)
+	EventBus.game_started.emit()
+	_clear_item_inventory(Types.Reward.ROUNDABOUT)
+	GameManager.grant_reward(Types.Reward.ROUNDABOUT, 1)
+	var empty_center := Vector2i(20, 12)
+	_check(GraphManager.can_place_roundabout_at(empty_center), 'bùng binh đặt được trên vùng trống chưa có nút giao')
+	_check(GraphManager.place_roundabout_at(empty_center), 'đặt bùng binh trên ô trống thành công')
+	var center_id := GraphManager.road_at(empty_center)
+	var west_port := GraphManager.road_at(empty_center + Vector2i(-1, 0))
+	var east_port := GraphManager.road_at(empty_center + Vector2i(1, 0))
+	_check(center_id != -1 and GraphManager.get_edges_of(center_id).is_empty(), 'ô giữa được dành riêng, không cần đường nối sẵn')
+	_check(GraphManager.extend_road(west_port, empty_center + Vector2i(-2, 0)) != -1
+			and GraphManager.extend_road(east_port, empty_center + Vector2i(2, 0)) != -1,
+			'đường mới nối được vào hai cạnh bùng binh đã đặt')
+	_check(RescueManager.junction_kind(west_port) == RescueManager.JUNCTION_RING,
+			'bùng binh đặt trống vẫn áp dụng luật đi vòng')
+	_check(GraphManager.remove_roundabout(center_id), 'xóa bùng binh đặt trên ô trống thành công')
+	_check(GraphManager.get_map_node(center_id) == null, 'xóa bùng binh dọn ô giữa tạm')
+
 
 # Đèn chỉ bật tại junction nơi người chơi đã đặt item.
 func _test_light() -> void:

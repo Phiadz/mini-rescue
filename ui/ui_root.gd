@@ -9,6 +9,7 @@ const EndScreen = preload("res://ui/end_screen.tscn")
 const AudioSettings = preload("res://ui/audio_settings.tscn")
 const SosLayer = preload("res://ui/sos_layer.gd")
 const FloodWarningOverlay = preload("res://ui/flood_warning_overlay.gd")
+const DebugPanel = preload("res://ui/debug_panel.gd")
 const UITheme = preload("res://ui/theme.tres")
 
 const LEGACY_SCREEN_SIZE := Vector2(1280.0, 720.0)
@@ -23,6 +24,7 @@ var ending
 var audio
 var sos: Node2D
 var flood_overlay: Node2D
+var debug_panel: Control
 var _screen_backdrop: ColorRect
 var _modal_backdrop: ColorRect
 var _legacy_holders: Dictionary = {} # Control screen -> Control holder
@@ -59,6 +61,10 @@ func _ready() -> void:
 	ending = _mount_legacy(EndScreen, true)
 	audio = _mount_legacy(AudioSettings, true)
 	_legacy_screens = [menu, guide, pause, ending, audio]
+	if OS.is_debug_build():
+		debug_panel = DebugPanel.new()
+		debug_panel.theme = UITheme
+		add_child(debug_panel)
 
 	flood_overlay = Node2D.new()
 	flood_overlay.set_script(FloodWarningOverlay)
@@ -119,6 +125,14 @@ func _process(_delta: float) -> void:
 					if pill != null:
 						pill.pivot_offset = Vector2(pill.size.x * 0.5, 0.0)
 						pill.scale = Vector2(_current_ui_fit, _current_ui_fit)
+
+
+func _input(event: InputEvent) -> void:
+	if not OS.is_debug_build() or debug_panel == null:
+		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F3:
+		debug_panel.call("toggle_open")
+		get_viewport().set_input_as_handled()
 
 func _mount(scene: PackedScene) -> Control:
 	var node: Control = scene.instantiate()
@@ -264,6 +278,8 @@ func _show(name: String) -> void:
 	_screen_backdrop.visible = name in ["menu", "guide", "audio"]
 	_modal_backdrop.visible = name in ["pause", "end", "audio"]
 	hud.set("enabled", name == "hud")
+	if debug_panel != null:
+		debug_panel.call("set_game_active", name in ["hud", "pause"])
 
 func _start() -> void:
 	# Button activation is a user gesture; web browsers then allow music playback.

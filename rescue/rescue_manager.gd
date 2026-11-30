@@ -5,7 +5,7 @@ extends Node
 # TODO: xin A chuyển các hằng số này sang autoload/config.gd rồi đổi thành Config.X
 const HOSPITAL_ID := 5               # node Bệnh viện luôn ra SOS Y tế
 const START_TRUCKS := 12             # số xe tải lúc đầu ván (ở kho cao nhất)
-const START_BOATS := 8               # số ca-nô lúc đầu ván (ở kho thấp nhất)
+const START_BOATS := 4                # số ca-nô lúc đầu ván (ở kho thấp nhất)
 const PARK_GAP := 10.0               # điểm có cổng: xe giao hàng đỗ ở lối vào, cách mép trước tòa nhà chừng này (px)
 const HUB_HIDE_RADIUS := 20.0        # xe trong bán kính này quanh kho của nó thì ẩn (đang ở trong kho)
 const LOT_SLOTS := 6                 # chỗ đỗ xe tải trong bãi của kho: 3 chỗ mỗi bên lối đi giữa
@@ -19,6 +19,7 @@ const PARKED_SCALE := 0.8            # xe trong bãi, ở bến vẽ nhỏ lại
 const MANEUVER_SPEED := 0.4          # hệ số tốc độ khi lùi ra khỏi chỗ đỗ hoặc đỗ vào chỗ
 const BOAT_CLEAR := 12.0             # ca-nô cập bến khu, nhà: cách mép lô đất ít nhất chừng này px (không đè lên lô)
 const BOAT_UNDER_Z := -7             # ca-nô luồn dưới cầu: trên đường chìm (EdgeLayer.SUNK_Z), dưới đường thường (z 0)
+const HIGHWAY_UNDER_Z := -2          # trong VehicleLayer z=2, đưa xe xuống z=0 để highway z=1 che lên
 const Road := preload('res://graph/edge_layer.gd')
 const DISPATCH_INTERVAL := 0.5       # giây giữa hai lượt điều phối
 const DIRTY_DISPATCH_GAP := 0.1      # đồ thị đổi (tô đường, nước dâng rút): điều phối lại sớm nhưng không dày hơn mức này
@@ -279,8 +280,10 @@ class Vehicle extends Node2D:
 			_state.update(self, delta)
 		_update_lane(delta)
 		_update_visible()
-		if type == Types.VehicleType.BOAT:
-			z_index = BOAT_UNDER_Z if RescueManager.under_bridge(self) else 0
+		if type == Types.VehicleType.BOAT and RescueManager.under_bridge(self):
+			z_index = BOAT_UNDER_Z
+		else:
+			z_index = HIGHWAY_UNDER_Z if RescueManager.under_highway(self) else 0
 
 	# Xe đang ở trong kho (đỗ, hoặc chờ ra cổng) hoặc xe dân đang đỗ trong nhà (PARKED) thì ẩn.
 	func _update_visible() -> void:
@@ -1583,13 +1586,30 @@ func _tick_spawn(delta: float) -> void:
 	_spawn_timer = 0.0
 	if _requests.size() >= w.sos_max:
 		return
+	_spawn_sos_request()
+
+
+func _spawn_sos_request() -> bool:
 	var req := SosFactory.create(_next_req_id, _wave, _free_nodes().filter(has_rescue_route))
 	if req == null:
-		return
+		return false
 	_next_req_id += 1
 	_requests[req.id] = req
 	EventBus.sos_spawned.emit(req.id, req.node_id, req.supply, req.time_total)
 	_dirty = true
+	return true
+
+
+func debug_spawn_sos(amount: int) -> int:
+	if not OS.is_debug_build():
+		push_warning("RescueManager.debug_spawn_sos is only available in debug builds.")
+		return 0
+	var spawned := 0
+	for _i in maxi(0, amount):
+		if not _spawn_sos_request():
+			break
+		spawned += 1
+	return spawned
 
 # ===== Cổng, chỗ đỗ, nhà mọc dần (bản đồ có cổng) =====
 # Vị trí xe dừng ở node: điểm có cổng thì dừng trên lối vào, ngay trước mép tòa nhà (không đè lên icon); điểm không cổng ở tâm.
@@ -1765,6 +1785,66 @@ func under_bridge(v: Vehicle) -> bool:
 					return true
 	return false
 
+
+func under_highway(v: Vehicle) -> bool:
+	if not v.is_moving() or v.is_on_ferry() or v.path == null \
+			or v.path_index < 0 or v.path_index >= v.path.edge_ids.size():
+		return false
+	var current: Edge = g().get_edge(v.path.edge_ids[v.path_index])
+	if current == null or current.is_highway or current.is_ferry:
+		return false
+	var a: MapNode = g().get_map_node(current.node_a)
+	var b: MapNode = g().get_map_node(current.node_b)
+	if a == null or b == null:
+		return false
+	var cover_radius: float = Road.HIGHWAY_BASE_WIDTH * 0.5 + v._vehicle_icon_size().length() * 0.5
+	for route_id in g().get_highway_ids():
+		var route: Dictionary = g().get_highway_route(route_id)
+		var points: PackedVector2Array = route.get("points", PackedVector2Array())
+		if _under_highway_crossing(v.position, a.pos, b.pos, points, cover_radius, Road.HIGHWAY_RAMP_LENGTH):
+			return true
+	return false
+
+
+static func _under_highway_crossing(position: Vector2, road_start: Vector2, road_end: Vector2,
+		highway_points: PackedVector2Array, cover_radius: float, ramp_clearance: float) -> bool:
+	if highway_points.size() < 2 or road_start.is_equal_approx(road_end):
+		return false
+	var road_direction := road_start.direction_to(road_end)
+	var total_length := 0.0
+	for i in range(1, highway_points.size()):
+		total_length += highway_points[i - 1].distance_to(highway_points[i])
+	var traversed := 0.0
+	for i in range(1, highway_points.size()):
+		var high_start: Vector2 = highway_points[i - 1]
+		var high_end: Vector2 = highway_points[i]
+		var segment_length := high_start.distance_to(high_end)
+		if segment_length <= 0.001:
+			continue
+		var highway_direction := high_start.direction_to(high_end)
+		if absf(road_direction.dot(highway_direction)) < 0.9:
+			var crossing: Variant = _segment_intersection_point(road_start, road_end, high_start, high_end)
+			if crossing != null:
+				var from_start := traversed + high_start.distance_to(crossing)
+				if from_start >= ramp_clearance and total_length - from_start >= ramp_clearance \
+						and position.distance_to(crossing) <= cover_radius:
+					return true
+		traversed += segment_length
+	return false
+
+
+static func _segment_intersection_point(a: Vector2, b: Vector2, c: Vector2, d: Vector2) -> Variant:
+	var ab := b - a
+	var cd := d - c
+	var denominator := ab.cross(cd)
+	if absf(denominator) <= 0.001:
+		return null
+	var t := (c - a).cross(cd) / denominator
+	var u := (c - a).cross(ab) / denominator
+	if t < 0.0 or t > 1.0 or u < 0.0 or u > 1.0:
+		return null
+	return a + ab * t
+
 # Đích của ca-nô khi tới node: về kho có chỗ thì tới chỗ đỗ ở bến; cập bến một điểm (kho, khu, nhà) từ nút nước thì
 # dừng ngay trên nút nước đó (đã bảo đảm nằm trên sông), không chạy lên bờ tới tâm điểm.
 func boat_stop_pos(v: Vehicle, node_id: int) -> Vector2:
@@ -1884,6 +1964,34 @@ func try_spawn_house() -> int:
 		if not cells.is_empty():
 			return g().add_house(cells[randi() % cells.size()], d)
 	return -1
+
+
+func debug_spawn_houses(amount: int) -> int:
+	if not OS.is_debug_build():
+		push_warning("RescueManager.debug_spawn_houses is only available in debug builds.")
+		return 0
+	var spawned := 0
+	for _i in maxi(0, amount):
+		if try_spawn_house() == -1:
+			break
+		spawned += 1
+	return spawned
+
+
+func debug_add_vehicles(type: int, amount: int) -> int:
+	if not OS.is_debug_build():
+		push_warning("RescueManager.debug_add_vehicles is only available in debug builds.")
+		return 0
+	if type not in [Types.VehicleType.TRUCK, Types.VehicleType.BOAT]:
+		push_warning("RescueManager.debug_add_vehicles: unsupported vehicle type %d." % type)
+		return 0
+	var added := 0
+	for _i in maxi(0, amount):
+		if add_vehicle(type) == -1:
+			break
+		added += 1
+	return added
+
 
 # Số xe đang đỗ ở kho hub_id theo loại (nhãn ở kho), và số xe thuộc kho đó.
 # Bỏ qua xe đã bị giải phóng (đổi scene khi chơi lại, trước khi reset() dọn danh sách).

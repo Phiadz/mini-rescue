@@ -128,9 +128,8 @@ func _place_item(cell: Vector2i) -> void:
 			reason = _traffic_light_error(cell, junction)
 			placed = reason.is_empty() and GraphManager.place_traffic_light(junction)
 		Types.ToolId.ROUNDABOUT:
-			var junction := GraphManager.road_at(cell)
-			reason = _roundabout_error(cell, junction)
-			placed = reason.is_empty() and GraphManager.place_roundabout(junction)
+			reason = _roundabout_error(cell)
+			placed = reason.is_empty() and GraphManager.place_roundabout_at(cell)
 		Types.ToolId.FERRY, Types.ToolId.HIGHWAY:
 			if _start_cell == NO_CELL:
 				if _can_start_route(cell):
@@ -162,12 +161,12 @@ func _traffic_light_error(cell: Vector2i, junction: int) -> String:
 	return GraphManager.get_traffic_light_placement_error(junction)
 
 
-func _roundabout_error(cell: Vector2i, junction: int) -> String:
+func _roundabout_error(cell: Vector2i) -> String:
 	if GameManager.get_inventory(Types.Reward.ROUNDABOUT) <= 0:
 		return "Chưa có bùng binh để đặt."
 	if not _roundabout_in_play(cell):
 		return "Vùng 3×3 phải nằm trọn trong vùng chơi."
-	return GraphManager.get_roundabout_placement_error(junction)
+	return GraphManager.get_roundabout_placement_error_at(cell)
 
 
 func _route_start_error(cell: Vector2i) -> String:
@@ -372,14 +371,14 @@ func _draw() -> void:
 			outline = outline.grow(Config.CELL_SIZE)
 			color = _preview_color(GameManager.get_inventory(Types.Reward.ROUNDABOUT) > 0
 				and _roundabout_in_play(_hover_cell)
-				and GraphManager.can_place_roundabout(GraphManager.road_at(_hover_cell)))
+				and GraphManager.can_place_roundabout_at(_hover_cell))
 		draw_rect(outline, color, false, 2.0)
 		if active_tool == Types.ToolId.TRAFFIC_LIGHT:
 			var traffic_reason := _traffic_light_error(_hover_cell, GraphManager.road_at(_hover_cell))
 			if not traffic_reason.is_empty():
 				_draw_placement_hint(traffic_reason, GraphManager.cell_center(_hover_cell))
 		elif active_tool == Types.ToolId.ROUNDABOUT:
-			var roundabout_reason := _roundabout_error(_hover_cell, GraphManager.road_at(_hover_cell))
+			var roundabout_reason := _roundabout_error(_hover_cell)
 			if not roundabout_reason.is_empty():
 				_draw_placement_hint(roundabout_reason, GraphManager.cell_center(_hover_cell))
 	if _reject_left > 0.0:

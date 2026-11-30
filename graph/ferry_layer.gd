@@ -91,17 +91,31 @@ func _draw_vessel_wake(pos: Vector2, heading: Vector2) -> void:
 	draw_line(rear - heading * 2.0, rear - heading * 14.0 + normal * 9.0, wake_color, 1.6)
 	draw_line(rear - heading * 2.0, rear - heading * 14.0 - normal * 9.0, wake_color, 1.6)
 
-# Vẽ mố bến phà phẳng tối giản (Minimalist Dock Berth)
+# Vẽ lối lên bến thuôn từ đường ra mép nước
 func _draw_minimal_dock(pos: Vector2, out_dir: Vector2, normal: Vector2) -> void:
-	# Cầu dẫn cập bến (Ramp)
-	var ramp_center := pos + out_dir * 9.0
-	var ramp_size := Vector2(16, 20)
-	draw_set_transform(ramp_center, out_dir.angle())
-	draw_rect(Rect2(-ramp_size.x / 2.0, -ramp_size.y / 2.0, ramp_size.x, ramp_size.y), DOCK_RAMP_COLOR)
-	draw_rect(Rect2(-ramp_size.x / 2.0, -ramp_size.y / 2.0, ramp_size.x, ramp_size.y), DOCK_RAMP_BORDER, false, 1.2)
-	# Vạch cảnh báo vàng mép nước
-	draw_line(Vector2(ramp_size.x / 2.0, -ramp_size.y / 2.0), Vector2(ramp_size.x / 2.0, ramp_size.y / 2.0), DOCK_RAMP_EDGE, 2.0)
-	draw_set_transform(Vector2.ZERO)
+	var land := pos - out_dir * 11.0
+	var shore := pos + out_dir * 17.0
+	var border := PackedVector2Array([
+		land + normal * 12.0,
+		shore + normal * 10.0,
+		shore - normal * 10.0,
+		land - normal * 12.0
+	])
+	draw_colored_polygon(border, DOCK_RAMP_BORDER)
+	var deck_start := land + out_dir * 2.0
+	var deck_end := shore - out_dir * 2.0
+	var deck := PackedVector2Array([
+		deck_start + normal * 9.0,
+		deck_end + normal * 7.0,
+		deck_end - normal * 7.0,
+		deck_start - normal * 9.0
+	])
+	draw_colored_polygon(deck, DOCK_RAMP_COLOR)
+	draw_line(shore + normal * 8.0, shore - normal * 8.0, DOCK_RAMP_EDGE, 2.0)
+	draw_line(deck_start + out_dir * 8.0 + normal * 7.0,
+			deck_start + out_dir * 8.0 - normal * 7.0, Color(1.0, 1.0, 1.0, 0.18), 1.0)
+	draw_line(deck_start + out_dir * 17.0 + normal * 7.0,
+			deck_start + out_dir * 17.0 - normal * 7.0, Color(1.0, 1.0, 1.0, 0.18), 1.0)
 
 	# Hai cột bích neo thuyền (Mooring bollards) nhỏ gọn hai bên
 	draw_circle(pos + out_dir * 6.0 + normal * 12.0, 2.4, BOLLARD_COLOR)
