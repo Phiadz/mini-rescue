@@ -1,9 +1,6 @@
 extends Node2D
-# Chủ sở hữu: E. Vẽ nút giao tự động lên trên đường (dưới điểm và xe), loại nút do RescueManager.junction_kind quyết định:
-# - vòng xoay: vòng đường người chơi vẽ (2×2 hoặc 3×3 quanh ô trống, GraphManager.get_rings): đảo cỏ ở giữa vòng,
-#   mũi tên nhỏ chỉ chiều chạy (ngược kim đồng hồ) trên từng cạnh vòng. Giao lộ một ô không phải vòng xoay;
-# - đèn giao thông (ngã tư đường trở lên): vạch dừng màu xanh hoặc đỏ ở làn vào của từng nhánh,
-#   cột đèn nhỏ ở góc ô với hai chấm (trên: trục ngang, dưới: trục dọc). Chỉ vẽ lại khi có đèn đổi pha.
+# Chủ sở hữu: E. Chỉ vẽ hạ tầng đã được đặt: roundabout trong GraphManager.get_rings() và đèn do
+# RescueManager.junction_kind() nhận diện từ GraphManager.has_traffic_light().
 
 const ISLAND_COLOR := Color('#cfe3b4')
 const ISLAND_EDGE := Color('#a9c78c')

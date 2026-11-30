@@ -1327,9 +1327,9 @@ func congestion_penalty(exclude: Vehicle = null) -> Dictionary:
 
 
 # Loại nút giao, quyết định luật nhường đường (congestion_factor) và hình vẽ (JunctionLayer):
-# - ô đường nối với đúng 3 ô đường khác: vòng xoay; từ 4 ô đường trở lên: đèn giao thông;
-# - ô đường có từ 3 cạnh nhưng chỉ 2 cạnh sang ô đường (chữ T trước cổng nhà), hoặc điểm có từ 3 cạnh
-#   (bản đồ không có cổng như map_01): nhường theo khoảng cách như cũ;
+# - roundabout chỉ áp dụng cho các nút thuộc item đã đặt;
+# - đèn chỉ áp dụng cho junction có traffic-light item đã đặt;
+# - junction thường từ 3 cạnh trở lên nhường theo khoảng cách;
 # - còn lại (đoạn thẳng, khúc cua, nút nước của ca-nô): không phải nút giao.
 func junction_kind(node_id: int) -> int:
 	var n: MapNode = g().get_map_node(node_id)
@@ -1368,7 +1368,7 @@ func _on_ring(u: Vehicle, ring: int) -> bool:
 # - nút giao (junction_kind của nút sắp tới), xét khi xe sắp vào (cách tâm từ JUNCTION_RADIUS tới JUNCTION_APPROACH):
 #   - nhường theo khoảng cách: nhường xe đang ở trong nút, hoặc xe từ nhánh cắt ngang ở gần nút hơn;
 #     bằng nhau thì xe có mã nhỏ hơn đi trước, nên hai xe không cùng nhường nhau;
-#   - vòng xoay (vòng đường 2×2, 3×3 người chơi vẽ): xe từ ngoài nhập vào nhường xe đang chạy trên vòng ở gần
+#   - roundabout được đặt: xe từ ngoài nhập vào nhường xe đang chạy trên vòng ở gần
 #     chỗ nhập (RING_YIELD); xe trên vòng chạy tiếp;
 #   - đèn: trục của mình đang đỏ thì dừng (at_red); xanh thì vẫn nhường xe còn trong ngã tư đi cắt ngang.
 # others: danh sách xe để xét (test truyền vào); rỗng thì dùng mọi xe của RescueManager.

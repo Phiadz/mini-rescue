@@ -6,6 +6,8 @@ extends Node
 
 const FIXTURE_MAP := 'res://data/map_01.json'
 const JunctionLayerScript := preload('res://graph/junction_layer.gd')
+const EdgeDrawerScript := preload('res://graph/edge_drawer.gd')
+const HINT_FONT := preload('res://assets/fonts/BeVietnamPro-Regular.ttf')
 
 var _passed := 0
 var _failed := 0
@@ -17,6 +19,7 @@ func _ready() -> void:
 
 
 func _run() -> void:
+	_test_placement_hint_text()
 	GraphManager.load_map(FIXTURE_MAP)
 	EventBus.game_started.emit()
 	_test_follow()
@@ -29,6 +32,17 @@ func _run() -> void:
 		c.free()
 	print('\nKết quả: %d đạt, %d trượt' % [_passed, _failed])
 	get_tree().quit(1 if _failed > 0 else 0)
+
+
+func _test_placement_hint_text() -> void:
+	print('\n== Chữ hướng dẫn đặt item')
+	var max_width := 180.0
+	var lines := EdgeDrawerScript._wrap_placement_hint(
+			HINT_FONT, 'Footprint 3×3 bị công trình hoặc bãi đỗ chặn.', max_width, 14)
+	var all_fit := not lines.is_empty()
+	for line in lines:
+		all_fit = all_fit and HINT_FONT.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x <= max_width
+	_check(lines.size() > 1 and all_fit, 'thông báo tiếng Việt tự xuống dòng trong khung giới hạn')
 
 
 # Ngã ba chữ T ở ô (19, 14): nhánh tây (18, 14), nhánh đông (20, 14), nhánh bắc (19, 13).
@@ -113,73 +127,69 @@ func _test_junction() -> void:
 	layer.free()
 
 
-# Vòng xoay là vòng đường người chơi vẽ: 2×2 (bốn ô nối kín) hoặc 3×3 (tám ô quanh ô trống). Một chiều, ngược kim
-# đồng hồ trên màn hình; xe từ ngoài nhập vào nhường xe đang chạy trên vòng.
+# Vòng đường thường không tự kích hoạt luật roundabout; chỉ item đặt hợp lệ mới làm vậy.
 func _test_ring() -> void:
-	print('\n== Vòng xoay 2×2 và 3×3')
+	print('\n== Roundabout chỉ có hiệu lực khi đặt item')
 	GraphManager.load_map(FIXTURE_MAP)
 	EventBus.game_started.emit()
-	var tl := Vector2i(6, 15)
-	var c := {tl = tl, tr = tl + Vector2i(1, 0), br = tl + Vector2i(1, 1), bl = tl + Vector2i(0, 1)}
-	var tlid := GraphManager.extend_road(-1, c.tl)
-	var trid := GraphManager.extend_road(tlid, c.tr)
-	var brid := GraphManager.extend_road(trid, c.br)
-	var blid := GraphManager.extend_road(brid, c.bl)
-	_check(GraphManager.ring_of(tlid) == -1, 'chưa khép vòng: chưa là vòng xoay')
-	GraphManager.extend_road(blid, c.tl)
-	var ring := GraphManager.ring_of(tlid)
-	_check(ring != -1 and [trid, brid, blid].all(func(id: int) -> bool: return GraphManager.ring_of(id) == ring), 'bốn ô 2×2 nối kín thành vòng xoay')
-	_check(RescueManager.junction_kind(tlid) == RescueManager.JUNCTION_RING, 'ô thuộc vòng là nút vòng xoay')
-	var p := GraphManager.find_path(tlid, trid, Types.VehicleType.TRUCK)
-	_check(p.found and p.node_ids == [tlid, blid, brid, trid], 'chạy một chiều ngược kim đồng hồ: từ trên trái sang trên phải phải đi vòng qua dưới')
-	var back := GraphManager.find_path(trid, tlid, Types.VehicleType.TRUCK)
-	_check(back.found and back.node_ids == [trid, tlid], 'đi đúng chiều thì đi thẳng')
-	var entry := GraphManager.extend_road(-1, c.tl - Vector2i(1, 0))
-	GraphManager.extend_road(entry, c.tl)
-	_check(GraphManager.ring_of(tlid) != -1 and GraphManager.ring_of(entry) == -1, 'nối đường vào vòng vẫn là vòng xoay, đường vào không thuộc vòng')
-	var tp: Vector2 = GraphManager.get_map_node(tlid).pos
-	var coming = _car(20, tp - Vector2(30, 0), entry, tlid)
-	var circling = _car(21, tp + Vector2(15, 0), trid, tlid)
-	_check(RescueManager.congestion_factor(coming, [coming, circling]) == 0.0, 'xe nhập vào vòng nhường xe đang chạy trên vòng')
-	_check(RescueManager.congestion_factor(circling, [coming, circling]) == 1.0, 'xe trên vòng chạy tiếp, không nhường xe ngoài')
-	var far = _car(22, tp + Vector2(38, 0), trid, tlid)
-	_check(RescueManager.congestion_factor(coming, [coming, far]) == 1.0, 'xe trên vòng còn xa chỗ nhập thì xe ngoài được vào')
-	var layer = JunctionLayerScript.new()
-	add_child(layer)
-	_check(layer._rings.size() == 1 and layer._rings[0].size == 2, 'lớp vẽ có một vòng xoay 2×2 (đảo ở giữa)')
-	layer.free()
-	# Vòng 3×3 quanh ô trống
-	var o := Vector2i(13, 13)
-	var cells: Array[Vector2i] = [o, o + Vector2i(1, 0), o + Vector2i(2, 0), o + Vector2i(2, 1), o + Vector2i(2, 2),
-			o + Vector2i(1, 2), o + Vector2i(0, 2), o + Vector2i(0, 1)]
+	_clear_item_inventory(Types.Reward.ROUNDABOUT)
+	var loop := [Vector2i(6, 15), Vector2i(7, 15), Vector2i(7, 16), Vector2i(6, 16)]
 	var last := -1
-	for cell in cells:
+	for cell in loop:
 		last = GraphManager.extend_road(last, cell)
-	last = GraphManager.extend_road(last, cells[0])
-	var big := GraphManager.ring_of(GraphManager.road_at(o))
-	_check(big != -1 and big != ring and GraphManager.get_rings()[big].size == 3, 'tám ô quanh ô trống thành vòng xoay 3×3')
-	var mid: Vector2 = GraphManager.cell_center(o + Vector2i(1, 1))
-	var round := cells.all(func(c: Vector2i) -> bool: return absf(GraphManager.get_map_node(GraphManager.road_at(c)).pos.distance_to(mid) - GraphManager.RING3_RADIUS) < 0.01)
-	_check(round, 'vòng 3×3 tròn: 8 nút cách đều tâm vòng %d px (ô góc dời vào trong)' % int(GraphManager.RING3_RADIUS))
-	var corner := GraphManager.road_at(o)
-	_check(GraphManager.cell_of(GraphManager.get_map_node(corner).pos) == o, 'nút ô góc dời vào trong nhưng vẫn nằm trong ô của nó')
-	GraphManager.extend_road(-1, o + Vector2i(1, 1))
-	_check(GraphManager.ring_of(GraphManager.road_at(o)) == -1, 'tô cả ô giữa thì không còn là vòng xoay 3×3')
-	_check(GraphManager.get_map_node(corner).pos == GraphManager.cell_center(o), 'vòng bị phá: nút ô góc về lại tâm ô')
+	GraphManager.extend_road(last, loop[0])
+	var loop_node := GraphManager.road_at(loop[0])
+	_check(loop_node != -1 and GraphManager.get_edges_of(loop_node).size() == 2, 'vòng đường thường 2×2 được tạo đủ cạnh')
+	_check(GraphManager.ring_of(loop_node) == -1, 'vòng đường tự vẽ không nhận diện thành roundabout item')
+	_check(RescueManager.junction_kind(loop_node) != RescueManager.JUNCTION_RING, 'vòng đường thường không áp dụng luật roundabout')
+	_check(GraphManager.get_rings().is_empty(), 'vòng đường thường không được vẽ như roundabout đã đặt')
+
+	GraphManager.load_map(FIXTURE_MAP)
+	EventBus.game_started.emit()
+	var center := Vector2i(20, 12)
+	var west := GraphManager.extend_road(-1, center + Vector2i(-1, 0))
+	var junction := GraphManager.extend_road(west, center)
+	GraphManager.extend_road(junction, center + Vector2i(1, 0))
+	GraphManager.extend_road(junction, center + Vector2i(0, -1))
+	_check(GraphManager.get_edges_of(junction).size() == 3, 'junction thử nghiệm có đủ 3 nhánh')
+	_check(not GraphManager.can_place_roundabout(west), 'roundabout không đặt được ở đầu đường')
+	_check(not GraphManager.get_roundabout_placement_error(west).is_empty(), 'lý do placement invalid có nội dung')
+	_check(not GraphManager.place_roundabout(junction), 'không đặt nếu inventory rỗng')
+	_check(GameManager.grant_reward(Types.Reward.ROUNDABOUT, 1), 'cấp một token roundabout cho test')
+	_check(GraphManager.can_place_roundabout(junction), 'junction 3 nhánh với footprint trống hợp lệ')
+	_check(GraphManager.place_roundabout(junction), 'đặt roundabout thành công')
+	_check(GameManager.get_inventory(Types.Reward.ROUNDABOUT) == 0, 'đặt thành công tiêu thụ đúng một token')
+	_check(GraphManager.ring_of(west) != -1 and RescueManager.junction_kind(west) == RescueManager.JUNCTION_RING,
+			'roundabout đã đặt bật luật đi vòng')
+	var layer := JunctionLayerScript.new()
+	add_child(layer)
+	_check(layer._rings.size() == 1, 'lớp giao lộ vẽ roundabout đã đặt')
+	layer.free()
+	_check(GraphManager.remove_roundabout(junction), 'xóa roundabout thành công')
+	_check(GameManager.get_inventory(Types.Reward.ROUNDABOUT) == 1, 'xóa roundabout hoàn lại đúng một token')
+	_check(GraphManager.ring_of(west) == -1 and RescueManager.junction_kind(junction) == RescueManager.JUNCTION_YIELD,
+			'sau khi xóa, junction trở lại luật thường')
 
 
-# Ngã tư đường tự có đèn: hai trục ngang, dọc luân phiên xanh mỗi LIGHT_PHASE giây.
+# Đèn chỉ bật tại junction nơi người chơi đã đặt item.
 func _test_light() -> void:
 	print('\n== Đèn giao thông ở ngã tư')
 	GraphManager.load_map(FIXTURE_MAP)
 	EventBus.game_started.emit()
+	_clear_item_inventory(Types.Reward.TRAFFIC_LIGHT)
 	var c := Vector2i(8, 14)
 	var w := GraphManager.extend_road(-1, c - Vector2i(1, 0))
 	var x := GraphManager.extend_road(w, c)
 	GraphManager.extend_road(x, c + Vector2i(1, 0))
 	var n := GraphManager.extend_road(x, c - Vector2i(0, 1))
 	GraphManager.extend_road(x, c + Vector2i(0, 1))
-	_check(RescueManager.junction_kind(x) == RescueManager.JUNCTION_LIGHT, 'ngã tư đường tự có đèn')
+	_check(RescueManager.junction_kind(x) == RescueManager.JUNCTION_YIELD, 'ngã tư chưa đặt đèn vẫn là junction thường')
+	_check(not GraphManager.has_traffic_light(x), 'junction không tự sinh traffic light')
+	_check(GameManager.grant_reward(Types.Reward.TRAFFIC_LIGHT, 1), 'cấp một token traffic light cho test')
+	_check(GraphManager.can_place_traffic_light(x), 'ngã tư 4 nhánh đủ điều kiện đặt đèn')
+	_check(GraphManager.place_traffic_light(x), 'đặt traffic light thành công')
+	_check(GameManager.get_inventory(Types.Reward.TRAFFIC_LIGHT) == 0, 'đặt đèn tiêu thụ đúng một token')
+	_check(RescueManager.junction_kind(x) == RescueManager.JUNCTION_LIGHT, 'chỉ junction đã đặt đèn mới bật luật đèn')
 	_check(RescueManager.light_green(x, Vector2.RIGHT) != RescueManager.light_green(x, Vector2.DOWN), 'mỗi lúc chỉ một trục xanh')
 	var layer = JunctionLayerScript.new()
 	add_child(layer)
@@ -205,6 +215,9 @@ func _test_light() -> void:
 	var stuck = _car(23, cp - Vector2(35, 0), w, x)
 	_check(stuck.settle_jam(0.0, RescueManager.JAM_GIVE_UP + 1.0) == RescueManager.FOLLOW_SLOW,
 			'kẹt thường (không phải đèn đỏ) quá JAM_GIVE_UP thì đi chậm qua')
+	_check(GraphManager.remove_traffic_light(x), 'xóa traffic light thành công')
+	_check(GameManager.get_inventory(Types.Reward.TRAFFIC_LIGHT) == 1, 'xóa đèn hoàn lại đúng một token')
+	_check(RescueManager.junction_kind(x) == RescueManager.JUNCTION_YIELD, 'xóa đèn trả junction về luật thường')
 	RescueManager._clock = saved_clock
 
 
@@ -272,3 +285,8 @@ func _check(ok: bool, label: String) -> void:
 	else:
 		_failed += 1
 		printerr('  [TRƯỢT] ' + label)
+
+
+func _clear_item_inventory(reward_id: int) -> void:
+	while GameManager.get_inventory(reward_id) > 0:
+		GameManager.try_consume_item(reward_id)

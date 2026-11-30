@@ -17,9 +17,8 @@ const ITEM_TRAFFIC_LIGHT := 5
 const ITEM_ROUNDABOUT := 6
 const ITEM_HIGHWAY := 7
 const ITEM_FERRY := 8
-const HIGHWAY_CURVE_RATIO := 0.22
-const HIGHWAY_CURVE_MAX_CELLS := 3.0
-const HIGHWAY_SAMPLE_STEP_CELLS := 0.5
+const HIGHWAY_CURVE_HANDLE_RATIO := 0.35
+const HIGHWAY_SAMPLE_STEP_CELLS := 0.25
 
 var _editing_infrastructure := false  # inventory and graph signals are synchronous
 var _traffic_lights := {}
@@ -840,14 +839,35 @@ func has_traffic_light(junction_id: int) -> bool:
 	return _traffic_lights.has(junction_id)
 
 
+func get_traffic_light_placement_error(junction_id: int) -> String:
+	if not _nodes.has(junction_id) or _nodes[junction_id].kind != Types.NodeKind.ROAD:
+		return "Chọn một nút giao trên đường."
+	if get_edges_of(junction_id).size() < 3:
+		return "Nút giao cần có ít nhất 3 nhánh."
+	if _ring_footprint.has(cell_of(_nodes[junction_id].pos)):
+		return "Không thể đặt đèn bên trong bùng binh."
+	if has_traffic_light(junction_id):
+		return "Nút giao này đã có đèn."
+	return ""
+
+
 func can_place_traffic_light(junction_id: int) -> bool:
-	return _nodes.has(junction_id) and _nodes[junction_id].kind == Types.NodeKind.ROAD \
-			and get_edges_of(junction_id).size() >= 3 and not _ring_footprint.has(cell_of(_nodes[junction_id].pos)) \
-			and not has_traffic_light(junction_id)
+	return get_traffic_light_placement_error(junction_id).is_empty()
 
 
 func place_traffic_light(junction_id: int) -> bool:
 	return can_place_traffic_light(junction_id) and _place_item(ITEM_TRAFFIC_LIGHT, _commit_traffic_light.bind(junction_id)) != -1
+
+
+func remove_traffic_light(junction_id: int) -> bool:
+	if _editing_infrastructure or not has_traffic_light(junction_id):
+		return false
+	_editing_infrastructure = true
+	_traffic_lights.erase(junction_id)
+	_refund_item(ITEM_TRAFFIC_LIGHT)
+	EventBus.road_changed.emit()
+	_editing_infrastructure = false
+	return true
 
 
 func _commit_traffic_light(junction_id: int) -> int:
@@ -885,35 +905,62 @@ func _roundabout_cells(center: Vector2i) -> Array[Vector2i]:
 		center + Vector2i(-1, 1), center + Vector2i(-1, 0)]
 
 
-func can_place_roundabout(junction_id: int) -> bool:
+func get_roundabout_placement_error(junction_id: int) -> String:
 	if not _nodes.has(junction_id) or _nodes[junction_id].kind != Types.NodeKind.ROAD or has_traffic_light(junction_id):
-		return false
+		return "Chọn nút giao đường và gỡ đèn trước."
 	var center := cell_of(_nodes[junction_id].pos)
 	var branches: Array = _adj[junction_id]
-	if branches.size() < 3 or branches.size() > 4 or _ring_footprint.has(center) or _gate_cells.has(center) \
-			or not _highway_adj.get(junction_id, []).is_empty() or not _fadj.get(junction_id, []).is_empty():
-		return false
+	if branches.size() < 3:
+		return "Cần nút giao có ít nhất 3 nhánh đường."
+	if branches.size() > 4:
+		return "Bùng binh hỗ trợ tối đa 4 nhánh."
+	if _ring_footprint.has(center):
+		return "Nút này đã nằm trong bùng binh."
+	if _gate_cells.has(center):
+		return "Không thể đặt tại cổng."
+	if not _highway_adj.get(junction_id, []).is_empty() or not _fadj.get(junction_id, []).is_empty():
+		return "Gỡ cầu cao tốc hoặc tàu phao khỏi nút giao trước."
 	var ports := {}
 	for eid in branches:
 		var port := get_edge(eid).other_end(junction_id)
 		if not _nodes.has(port) or _nodes[port].kind != Types.NodeKind.ROAD or not _next_to(center, cell_of(_nodes[port].pos)):
-			return false
+			return "Mỗi nhánh phải nối trực tiếp với ô đường kề bên."
 		ports[port] = true
 	var cells := _roundabout_cells(center)
 	cells.append(center)
 	for cell in cells:
-		if not _in_grid(cell) or _point_cells.has(cell) or _lot_cells.has(cell) or _gate_cells.has(cell) \
-				or _ring_footprint.has(cell) or is_boat_route_cell(cell):
-			return false
+		if not _in_grid(cell):
+			return "Vùng 3×3 vượt ra ngoài bản đồ."
+		if _point_cells.has(cell) or _lot_cells.has(cell):
+			return "Vùng 3×3 bị công trình hoặc bãi đỗ chặn."
+		if _gate_cells.has(cell):
+			return "Vùng 3×3 không được phủ lên cổng."
+		if _ring_footprint.has(cell):
+			return "Vùng 3×3 chồng lên bùng binh khác."
+		if is_boat_route_cell(cell):
+			return "Vùng 3×3 chồng lên tuyến tàu phao."
 		var occupant := road_at(cell)
 		if cell == center or occupant == -1:
 			continue
 		if not ports.has(occupant) or has_traffic_light(occupant):
-			return false
+			return "Dọn đường hoặc đèn trong vùng 3×3; chỉ giữ các nhánh nối trực tiếp."
 		for eid in _adj[occupant]:
 			if ports.has(get_edge(eid).other_end(occupant)):
-				return false
-	return true
+				return "Các nhánh trong vùng 3×3 không được nối vòng với nhau."
+	return ""
+
+
+func can_place_roundabout(junction_id: int) -> bool:
+	return get_roundabout_placement_error(junction_id).is_empty()
+
+
+func road_position(cell: Vector2i) -> Vector2:
+	var id := road_at(cell)
+	return _nodes[id].pos if id != -1 else cell_center(cell)
+
+
+func ferry_endpoint_position(cell: Vector2i) -> Vector2:
+	return road_position(cell)
 
 
 func place_roundabout(junction_id: int) -> bool:
@@ -1007,16 +1054,48 @@ func get_highway_preview_points(start: Vector2i, end: Vector2i) -> PackedVector2
 	var points := PackedVector2Array()
 	if not can_place_highway(start, end):
 		return points
-	var a := cell_center(start)
-	var b := cell_center(end)
-	var normal := a.direction_to(b).orthogonal()
-	var control := ((a + b) * 0.5 + normal * minf(a.distance_to(b) * HIGHWAY_CURVE_RATIO, Config.CELL_SIZE * HIGHWAY_CURVE_MAX_CELLS)).clamp(
-		Vector2.ZERO, Vector2(Config.GRID_COLS, Config.GRID_ROWS) * Config.CELL_SIZE)
-	var segments := maxi(2, ceili(a.distance_to(b) / (Config.CELL_SIZE * HIGHWAY_SAMPLE_STEP_CELLS)))
+	var a := road_position(start)
+	var b := road_position(end)
+	var direction := a.direction_to(b)
+	var handle := a.distance_to(b) * HIGHWAY_CURVE_HANDLE_RATIO
+	var tangent_a := _highway_endpoint_tangent(road_at(start), direction, true)
+	var tangent_b := _highway_endpoint_tangent(road_at(end), -direction, false)
+	var map_size := Vector2(Config.GRID_COLS, Config.GRID_ROWS) * Config.CELL_SIZE
+	var control_a := (a + tangent_a * handle).clamp(Vector2.ZERO, map_size)
+	var control_b := (b + tangent_b * handle).clamp(Vector2.ZERO, map_size)
+	var segments := maxi(4, ceili(a.distance_to(b) * 1.5 / (Config.CELL_SIZE * HIGHWAY_SAMPLE_STEP_CELLS)))
 	for i in range(segments + 1):
 		var t := float(i) / segments
-		points.append(a.lerp(control, t).lerp(control.lerp(b, t), t))
+		var u := 1.0 - t
+		points.append(a * u * u * u + control_a * 3.0 * u * u * t
+				+ control_b * 3.0 * u * t * t + b * t * t * t)
 	return points
+
+
+func _highway_endpoint_tangent(node_id: int, desired: Vector2, at_start: bool) -> Vector2:
+	var candidates: Array[Vector2] = []
+	for edge_id in get_edges_of(node_id):
+		var neighbor_id := get_edge(edge_id).other_end(node_id)
+		if not _nodes.has(neighbor_id):
+			continue
+		var offset: Vector2 = _nodes[neighbor_id].pos - _nodes[node_id].pos
+		if not offset.is_zero_approx():
+			candidates.append(offset.normalized())
+	if candidates.is_empty():
+		return desired.normalized()
+	if candidates.size() == 1:
+		return -candidates[0] if at_start else candidates[0]
+	if candidates.size() == 2:
+		var through := candidates[1] - candidates[0]
+		if through.is_zero_approx():
+			through = candidates[0]
+		through = through.normalized()
+		return through if through.dot(desired) >= 0.0 else -through
+	var tangent := candidates[0]
+	for candidate in candidates:
+		if candidate.dot(desired) > tangent.dot(desired):
+			tangent = candidate
+	return tangent
 
 
 func place_highway(start: Vector2i, end: Vector2i) -> int:
@@ -1810,10 +1889,10 @@ func get_ferry_preview_points(cell_a: Vector2i, cell_b: Vector2i) -> PackedVecto
 	var plan := _ferry_plan(cell_a, cell_b)
 	if plan.is_empty():
 		return points
-	points.append(cell_center(cell_a))
+	points.append(ferry_endpoint_position(cell_a))
 	for id in plan.water_nodes:
 		points.append(get_map_node(id).pos)
-	points.append(cell_center(cell_b))
+	points.append(ferry_endpoint_position(cell_b))
 	return points
 
 

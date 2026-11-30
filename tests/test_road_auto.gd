@@ -30,6 +30,7 @@ func _ready() -> void:
 
 func _run() -> void:
 	_test_cells()
+	_test_highway_endpoints()
 	_test_budget()
 	_test_segments()
 	_test_remove()
@@ -103,6 +104,65 @@ func _test_budget() -> void:
 			'game_started đặt lại hạn mức')
 	_check(GraphManager.get_map_node(id) == null and GraphManager.get_edge_ids().is_empty(),
 			'game_started xóa hết ô đường và cạnh')
+
+
+func _test_highway_endpoints() -> void:
+	print('\n== Điểm nối highway')
+	_fresh()
+	var start := Vector2i(4, 11)
+	var end := Vector2i(10, 11)
+	var a := GraphManager.extend_road(-1, start)
+	GraphManager.extend_road(a, start + Vector2i(0, 1))
+	var b := GraphManager.extend_road(-1, end)
+	GraphManager.extend_road(b, end + Vector2i(0, -1))
+	var points := GraphManager.get_highway_preview_points(start, end)
+	_check(points.size() >= 2, 'preview highway hợp lệ có các điểm đường cong')
+	if points.size() >= 2:
+		_check(points[0].is_equal_approx(GraphManager.get_map_node(a).pos)
+				and points[-1].is_equal_approx(GraphManager.get_map_node(b).pos),
+				'hai đầu preview highway khớp chính xác với nút đường')
+		_check((points[1] - points[0]).normalized().dot(Vector2.UP) > 0.95
+				and (points[-1] - points[-2]).normalized().dot(Vector2.DOWN) > 0.95,
+				'hai đầu highway tiếp tuyến trơn với đường đang nối')
+	var short_deviation := _highway_deviation(points)
+
+	_fresh()
+	start = Vector2i(4, 11)
+	end = Vector2i(26, 11)
+	a = GraphManager.extend_road(-1, start)
+	GraphManager.extend_road(a, start + Vector2i(0, 1))
+	b = GraphManager.extend_road(-1, end)
+	GraphManager.extend_road(b, end + Vector2i(0, -1))
+	points = GraphManager.get_highway_preview_points(start, end)
+	_check(_highway_deviation(points) > short_deviation * 2.0,
+			"độ cong mở rộng theo chiều dài, không dùng cùng một độ cong cố định")
+
+	_fresh()
+	start = Vector2i(0, 8)
+	end = Vector2i(5, 8)
+	a = GraphManager.extend_road(-1, start)
+	GraphManager.extend_road(a, start + Vector2i(1, 0))
+	b = GraphManager.extend_road(-1, end)
+	GraphManager.extend_road(b, end + Vector2i(0, -1))
+	points = GraphManager.get_highway_preview_points(start, end)
+	var map_size := Vector2(Config.GRID_COLS, Config.GRID_ROWS) * Config.CELL_SIZE
+	var in_bounds := not points.is_empty()
+	for point in points:
+		in_bounds = in_bounds and point.x >= 0.0 and point.y >= 0.0 \
+				and point.x <= map_size.x and point.y <= map_size.y
+	_check(in_bounds, 'curve highway gần mép bản đồ không đi ra ngoài map')
+
+
+func _highway_deviation(points: PackedVector2Array) -> float:
+	if points.is_empty():
+		return 0.0
+	var axis := points[0].direction_to(points[-1])
+	var normal := axis.orthogonal()
+	var midpoint := (points[0] + points[-1]) * 0.5
+	var deviation := 0.0
+	for point in points:
+		deviation = maxf(deviation, absf((point - midpoint).dot(normal)))
+	return deviation
 
 
 func _test_segments() -> void:

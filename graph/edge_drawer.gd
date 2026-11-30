@@ -11,6 +11,10 @@ var _dots: Node2D
 const HOVER_COLOR := Color(0.2, 0.3, 0.4, 0.5)
 const REJECT_COLOR := Color(1.0, 0.27, 0.0, 0.7)
 const REJECT_TIME := 0.4
+const PLACEMENT_HINT_FONT := preload("res://assets/fonts/BeVietnamPro-Regular.ttf")
+const PLACEMENT_HINT_FONT_SIZE := 14
+const PLACEMENT_HINT_MAX_WIDTH := 320.0
+const PLACEMENT_HINT_MARGIN := 8.0
 
 ## Chỉ cho vẽ trong ván (PLAYING, WAVE_BREAK), vì menu và màn hình khác để chuột đi xuyên qua.
 ## Scene thử tắt cờ này để chạy riêng, không cần GameManager.
@@ -27,6 +31,7 @@ var _stroke_cells: Array[Vector2i] = []  # chuỗi ô trong nét kéo hiện t�
 var _cursor := Vector2.ZERO
 var _hover_cell := NO_CELL
 var _reject_cell := NO_CELL
+var _reject_reason := ""
 var _reject_left := 0.0
 
 
@@ -113,34 +118,90 @@ func _on_mouse_button(mb: InputEventMouseButton) -> void:
 
 func _place_item(cell: Vector2i) -> void:
 	if not GameManager.is_in_play(GraphManager.cell_center(cell)):
-		_reject(cell)
+		_reject(cell, "Vị trí nằm ngoài vùng chơi đã mở.")
 		return
 	var placed := false
+	var reason := ""
 	match active_tool:
 		Types.ToolId.TRAFFIC_LIGHT:
 			var junction := GraphManager.road_at(cell)
-			placed = GraphManager.can_place_traffic_light(junction) and GraphManager.place_traffic_light(junction)
+			reason = _traffic_light_error(cell, junction)
+			placed = reason.is_empty() and GraphManager.place_traffic_light(junction)
 		Types.ToolId.ROUNDABOUT:
 			var junction := GraphManager.road_at(cell)
-			placed = _roundabout_in_play(cell) and GraphManager.can_place_roundabout(junction) and GraphManager.place_roundabout(junction)
+			reason = _roundabout_error(cell, junction)
+			placed = reason.is_empty() and GraphManager.place_roundabout(junction)
 		Types.ToolId.FERRY, Types.ToolId.HIGHWAY:
 			if _start_cell == NO_CELL:
 				if _can_start_route(cell):
 					_start_cell = cell
 				else:
-					_reject(cell)
+					_reject(cell, _route_start_error(cell))
 				return
 			if GameManager.is_in_play(GraphManager.cell_center(_start_cell)):
 				if active_tool == Types.ToolId.FERRY:
-					placed = GraphManager.can_place_ferry(_start_cell, cell) and GraphManager.place_ferry(_start_cell, cell)
+					reason = _route_endpoint_error(_start_cell, cell, GraphManager.can_place_ferry(_start_cell, cell))
+					placed = reason.is_empty() and GraphManager.place_ferry(_start_cell, cell)
 				else:
-					placed = GraphManager.can_place_highway(_start_cell, cell) and GraphManager.place_highway(_start_cell, cell) != -1
+					reason = _route_endpoint_error(_start_cell, cell)
+					placed = reason.is_empty() and GraphManager.place_highway(_start_cell, cell) != -1
 	if not placed:
-		_reject(cell)
+		_reject(cell, reason)
 		return
 	_start_cell = NO_CELL
+	_reject_reason = ""
 	if active_tool == Types.ToolId.FERRY and GameManager.get_inventory(Types.Reward.FERRY) == 0:
 		EventBus.active_tool_changed.emit(Types.ToolId.ROAD)
+
+
+func _traffic_light_error(cell: Vector2i, junction: int) -> String:
+	if GameManager.get_inventory(Types.Reward.TRAFFIC_LIGHT) <= 0:
+		return "Chưa có đèn giao thông để đặt."
+	if not GameManager.is_in_play(GraphManager.cell_center(cell)):
+		return "Nút giao nằm ngoài vùng chơi đã mở."
+	return GraphManager.get_traffic_light_placement_error(junction)
+
+
+func _roundabout_error(cell: Vector2i, junction: int) -> String:
+	if GameManager.get_inventory(Types.Reward.ROUNDABOUT) <= 0:
+		return "Chưa có bùng binh để đặt."
+	if not _roundabout_in_play(cell):
+		return "Vùng 3×3 phải nằm trọn trong vùng chơi."
+	return GraphManager.get_roundabout_placement_error(junction)
+
+
+func _route_start_error(cell: Vector2i) -> String:
+	if active_tool == Types.ToolId.FERRY:
+		if GameManager.get_inventory(Types.Reward.FERRY) <= 0:
+			return "Chưa có tàu phao để đặt."
+		if not GraphManager.can_start_ferry(cell):
+			return "Chọn điểm đầu tàu phao trên một ô đường hợp lệ."
+		return ""
+	if GameManager.get_inventory(Types.Reward.HIGHWAY) <= 0:
+		return "Chưa có cầu cao tốc để đặt."
+	if not GraphManager.can_start_highway(cell):
+		return "Chọn điểm đầu cầu cao tốc trên đường, ngoài bùng binh."
+	return ""
+
+
+func _route_endpoint_error(start: Vector2i, end: Vector2i, ferry_route_valid := false) -> String:
+	if not GameManager.is_in_play(GraphManager.cell_center(start)):
+		return "Điểm đầu nằm ngoài vùng chơi đã mở."
+	if not GameManager.is_in_play(GraphManager.cell_center(end)):
+		return "Điểm cuối nằm ngoài vùng chơi đã mở."
+	if active_tool == Types.ToolId.FERRY:
+		if GameManager.get_inventory(Types.Reward.FERRY) <= 0:
+			return "Chưa có tàu phao để đặt."
+		if not ferry_route_valid:
+			return "Không thể nối tàu phao ở đây. Hãy chọn hai bờ có nước xen giữa."
+		return ""
+	if GameManager.get_inventory(Types.Reward.HIGHWAY) <= 0:
+		return "Chưa có cầu cao tốc để đặt."
+	if not GraphManager.can_start_highway(end):
+		return "Điểm cuối cầu cao tốc phải ở trên đường, ngoài bùng binh."
+	if not GraphManager.can_place_highway(start, end):
+		return "Không thể nối cầu cao tốc tại hai điểm đã chọn."
+	return ""
 
 
 func _can_start_route(cell: Vector2i) -> bool:
@@ -275,6 +336,8 @@ func _erase_infrastructure(cell: Vector2i, position_on_map: Vector2) -> bool:
 	var ring := GraphManager.roundabout_at_cell(cell)
 	if ring != -1:
 		return GraphManager.remove_roundabout(ring)
+	if GraphManager.remove_traffic_light(GraphManager.road_at(cell)):
+		return true
 	return GraphManager.remove_ferry_at_cell(cell)
 
 
@@ -311,8 +374,56 @@ func _draw() -> void:
 				and _roundabout_in_play(_hover_cell)
 				and GraphManager.can_place_roundabout(GraphManager.road_at(_hover_cell)))
 		draw_rect(outline, color, false, 2.0)
+		if active_tool == Types.ToolId.TRAFFIC_LIGHT:
+			var traffic_reason := _traffic_light_error(_hover_cell, GraphManager.road_at(_hover_cell))
+			if not traffic_reason.is_empty():
+				_draw_placement_hint(traffic_reason, GraphManager.cell_center(_hover_cell))
+		elif active_tool == Types.ToolId.ROUNDABOUT:
+			var roundabout_reason := _roundabout_error(_hover_cell, GraphManager.road_at(_hover_cell))
+			if not roundabout_reason.is_empty():
+				_draw_placement_hint(roundabout_reason, GraphManager.cell_center(_hover_cell))
 	if _reject_left > 0.0:
 		draw_rect(_cell_rect(_reject_cell), REJECT_COLOR)
+		if not _reject_reason.is_empty():
+			_draw_placement_hint(_reject_reason, GraphManager.cell_center(_reject_cell))
+
+
+func _draw_placement_hint(text: String, anchor: Vector2) -> void:
+	var map_width := Config.GRID_COLS * Config.CELL_SIZE
+	var text_width := minf(PLACEMENT_HINT_MAX_WIDTH, map_width - PLACEMENT_HINT_MARGIN * 2.0 - 18.0)
+	var lines := _wrap_placement_hint(PLACEMENT_HINT_FONT, text, text_width, PLACEMENT_HINT_FONT_SIZE)
+	var line_height := PLACEMENT_HINT_FONT.get_height(PLACEMENT_HINT_FONT_SIZE)
+	var box_width := 0.0
+	for line in lines:
+		box_width = maxf(box_width,
+				PLACEMENT_HINT_FONT.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, PLACEMENT_HINT_FONT_SIZE).x)
+	var box_size := Vector2(box_width + 18.0, line_height * lines.size() + 10.0)
+	var pos := anchor + Vector2(20.0, -box_size.y - 12.0)
+	pos.x = clampf(pos.x, PLACEMENT_HINT_MARGIN, map_width - box_size.x - PLACEMENT_HINT_MARGIN)
+	pos.y = clampf(pos.y, PLACEMENT_HINT_MARGIN,
+			Config.GRID_ROWS * Config.CELL_SIZE - box_size.y - PLACEMENT_HINT_MARGIN)
+	draw_rect(Rect2(pos, box_size), Color("#142331"))
+	draw_rect(Rect2(pos, box_size), Color("#557086"), false, 1.0)
+	for i in lines.size():
+		var baseline := pos.y + 5.0 + PLACEMENT_HINT_FONT.get_ascent(PLACEMENT_HINT_FONT_SIZE) + line_height * i
+		draw_string(PLACEMENT_HINT_FONT, Vector2(pos.x + 9.0, baseline), lines[i],
+				HORIZONTAL_ALIGNMENT_LEFT, -1, PLACEMENT_HINT_FONT_SIZE, Color("#f2f8ff"))
+
+
+static func _wrap_placement_hint(font: Font, text: String, max_width: float, font_size: int) -> PackedStringArray:
+	var lines := PackedStringArray()
+	var current := ""
+	for word in text.split(" ", false):
+		var candidate := word if current.is_empty() else current + " " + word
+		if not current.is_empty() \
+				and font.get_string_size(candidate, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > max_width:
+			lines.append(current)
+			current = word
+		else:
+			current = candidate
+	if not current.is_empty():
+		lines.append(current)
+	return lines
 
 
 func _preview_color(valid: bool) -> Color:
@@ -322,22 +433,31 @@ func _preview_color(valid: bool) -> Color:
 func _draw_highway_preview() -> void:
 	if _start_cell == NO_CELL:
 		if _hover_cell != NO_CELL:
-			var valid := GameManager.is_in_play(GraphManager.cell_center(_hover_cell)) and _can_start_route(_hover_cell)
-			draw_rect(_cell_rect(_hover_cell), _preview_color(valid), false, 2.0)
+			var reason := "Vị trí nằm ngoài vùng chơi đã mở." if not GameManager.is_in_play(GraphManager.cell_center(_hover_cell)) \
+					else _route_start_error(_hover_cell)
+			var valid := reason.is_empty()
+			if GraphManager.road_at(_hover_cell) != -1:
+				draw_circle(GraphManager.road_position(_hover_cell), 8.0, _preview_color(valid), false, 2.0)
+			if not reason.is_empty():
+				_draw_placement_hint(reason, GraphManager.cell_center(_hover_cell))
 		return
-	var start := GraphManager.cell_center(_start_cell)
-	draw_circle(start, 7.0, _preview_color(true))
+	var start := GraphManager.road_position(_start_cell)
+	draw_circle(start, 8.0, _preview_color(true), false, 2.0)
 	if _hover_cell == NO_CELL or _hover_cell == _start_cell:
 		return
 	var points := GraphManager.get_highway_preview_points(_start_cell, _hover_cell)
-	var valid := not points.is_empty() and GameManager.is_in_play(GraphManager.cell_center(_hover_cell)) \
-		and GameManager.is_in_play(start) and _can_start_route(_start_cell)
+	var end := GraphManager.road_position(_hover_cell)
+	var reason := _route_endpoint_error(_start_cell, _hover_cell)
+	var valid := reason.is_empty() and not points.is_empty()
 	var color := _preview_color(valid)
 	if valid:
 		draw_polyline(points, color, 5.0, true)
 	else:
-		draw_dashed_line(start, GraphManager.cell_center(_hover_cell), color, 3.0, 8.0)
-	draw_rect(_cell_rect(_hover_cell), color, false, 2.0)
+		draw_dashed_line(start, end, color, 3.0, 8.0)
+	if GraphManager.road_at(_hover_cell) != -1:
+		draw_circle(end, 8.0, color, false, 2.0)
+	if not reason.is_empty():
+		_draw_placement_hint(reason, GraphManager.cell_center(_hover_cell))
 
 
 func _draw_ferry_preview() -> void:
@@ -345,18 +465,17 @@ func _draw_ferry_preview() -> void:
 	var pulse := 0.8 + 0.2 * sin(time_sec * 5.0)
 
 	if _start_cell != NO_CELL:
-		var p_start: Vector2 = GraphManager.cell_center(_start_cell)
+		var p_start: Vector2 = GraphManager.ferry_endpoint_position(_start_cell)
 		# Bến bờ A đã chọn
 		draw_circle(p_start, 13.0 * pulse, Color(0.15, 0.65, 0.85, 0.4))
 		draw_circle(p_start, 7.0, Color(0.2, 0.8, 1.0, 0.9))
-		draw_rect(_cell_rect(_start_cell), Color(0.2, 0.8, 1.0, 0.8), false, 2.5)
 
 		# Đường nối preview sang bờ B / con trỏ
 		if _hover_cell != NO_CELL and _hover_cell != _start_cell:
-			var p_hover: Vector2 = GraphManager.cell_center(_hover_cell)
+			var p_hover: Vector2 = GraphManager.ferry_endpoint_position(_hover_cell)
 			var pts: PackedVector2Array = GraphManager.get_ferry_preview_points(_start_cell, _hover_cell)
-			var valid := GameManager.is_in_play(p_hover) and not pts.is_empty() \
-				and GameManager.is_in_play(p_start) and _can_start_route(_start_cell)
+			var reason := _route_endpoint_error(_start_cell, _hover_cell, not pts.is_empty())
+			var valid := reason.is_empty() and not pts.is_empty()
 			var col: Color = Color(0.25, 0.85, 1.0, 0.85) if valid else Color(1.0, 0.3, 0.2, 0.75)
 
 			if valid and pts.size() >= 2:
@@ -379,19 +498,25 @@ func _draw_ferry_preview() -> void:
 						var pt2 := p_start.lerp(p_hover, float(s + 1) / steps)
 						draw_line(pt1, pt2, col, 2.5)
 
-			draw_rect(_cell_rect(_hover_cell), col, false, 2.0)
-			draw_circle(p_hover, 5.5, col)
+			draw_circle(p_hover, 8.0, col, false, 2.0)
+			if not reason.is_empty():
+				_draw_placement_hint(reason, p_hover)
 	else:
-		if _hover_cell != NO_CELL and GameManager.is_in_play(GraphManager.cell_center(_hover_cell)):
-			var p_hover: Vector2 = GraphManager.cell_center(_hover_cell)
-			var is_road := _can_start_route(_hover_cell)
+		if _hover_cell != NO_CELL:
+			if not GameManager.is_in_play(GraphManager.cell_center(_hover_cell)):
+				draw_rect(_cell_rect(_hover_cell), REJECT_COLOR, false, 2.0)
+				_draw_placement_hint("Vị trí nằm ngoài vùng chơi đã mở.", GraphManager.cell_center(_hover_cell))
+				return
+			var p_hover: Vector2 = GraphManager.ferry_endpoint_position(_hover_cell)
+			var reason := _route_start_error(_hover_cell)
+			var is_road := reason.is_empty()
 			if is_road:
 				# Gợi ý ô đường hợp lệ để bắt đầu đặt bến phà
-				draw_rect(_cell_rect(_hover_cell), Color(0.2, 0.8, 1.0, 0.8 * pulse), false, 2.5)
-				draw_circle(p_hover, 6.0, Color(0.2, 0.8, 1.0, 0.9))
+				draw_circle(p_hover, 8.0, Color(0.2, 0.8, 1.0, 0.9), false, 2.5)
 			else:
 				# Ô đất trống hoặc nước: không thể bắt đầu từ đây
 				draw_rect(_cell_rect(_hover_cell), Color(0.6, 0.6, 0.6, 0.3), false, 1.5)
+				_draw_placement_hint(reason, p_hover)
 
 
 # Chấm lưới hiện trong lúc kéo tô hoặc xóa.
@@ -421,12 +546,14 @@ func _cancel() -> void:
 	_sync_dots()
 	_hover_cell = NO_CELL
 	_start_cell = NO_CELL
+	_reject_reason = ""
 	_reject_left = 0.0
 	queue_redraw()
 
 
-func _reject(cell: Vector2i) -> void:
+func _reject(cell: Vector2i, reason := "") -> void:
 	_reject_cell = cell
+	_reject_reason = reason
 	_reject_left = REJECT_TIME
 	set_process(true)
 

@@ -69,6 +69,9 @@ func _test_ferry_creation() -> void:
 		_check(r.has("route_nodes") and r.route_nodes.size() >= 3, "Tuyến phà được lập qua các nút nước trên sông")
 		var pts := GraphManager.get_ferry_preview_points(Vector2i(11, 6), Vector2i(17, 6))
 		_check(pts.size() >= 2, "get_ferry_preview_points trả về các điểm mốc uốn theo mặt nước")
+		_check(pts[0].is_equal_approx(GraphManager.get_map_node(w2).pos)
+				and pts[-1].is_equal_approx(GraphManager.get_map_node(e2).pos),
+				"đầu và cuối preview phà khớp chính xác với nút đường tại hai bờ")
 
 func _test_truck_pathfinding() -> void:
 	print("\n== 2. Thuật toán tìm đường Dijkstra cho xe tải vượt sông bằng Phà Phao")
