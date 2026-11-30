@@ -3,6 +3,7 @@ extends Node
 # Chạy headless (từ thư mục project):
 #   Godot_v4.7.2-stable_win64_console.exe --headless --fixed-fps 60 --path . res://tests/test_road_auto.tscn
 # Chỉ test hình học highway: thêm "-- highway_only" vào cuối lệnh.
+# Chỉ test cua ôm: thêm "-- turn_only" vào cuối lệnh.
 # Thoát với mã 0 nếu mọi kiểm tra đạt, 1 nếu có kiểm tra trượt.
 
 const FIXTURE_MAP := 'res://data/map_01.json'  # bản đồ cố định cho test
@@ -31,6 +32,11 @@ func _ready() -> void:
 
 
 func _run() -> void:
+	if OS.get_cmdline_user_args().has("turn_only"):
+		_test_vehicle_turn()
+		print('\nKết quả: %d đạt, %d trượt' % [_passed, _failed])
+		get_tree().quit(1 if _failed > 0 else 0)
+		return
 	if OS.get_cmdline_user_args().has("highway_only"):
 		_test_highway_endpoints()
 		_test_highway_occlusion()
@@ -218,6 +224,49 @@ func _test_highway_occlusion() -> void:
 	_check(not RescueManager._under_highway_crossing(Vector2(50.0, 0.0), road_start, road_end,
 			ramp, 24.0, 54.0), 'đoạn dốc nối highway không che nhầm xe')
 
+	_fresh()
+	var start := Vector2i(4, 11)
+	var end := Vector2i(24, 11)
+	var start_id := GraphManager.extend_road(-1, start)
+	var end_id := GraphManager.extend_road(-1, end)
+	GraphManager.extend_road(start_id, start + Vector2i(-1, 0))
+	GraphManager.extend_road(end_id, end + Vector2i(-1, 0))
+	var highway_id: int = GraphManager._commit_highway(start, end)
+	var route := GraphManager.get_highway_route(highway_id)
+	var highway_points: PackedVector2Array = route.get("points", PackedVector2Array())
+	_check(highway_id >= 0 and highway_points.size() >= 3, 'tạo được tuyến highway dùng để kiểm tra ca-nô')
+	if highway_points.size() >= 3:
+		var middle := highway_points.size() / 2
+		var boat_crossing := highway_points[middle]
+		var normal := highway_points[middle - 1].direction_to(highway_points[middle + 1]).orthogonal()
+		var water_a := MapNode.new()
+		water_a.id = GraphManager.WATER_VIA_BASE + 100
+		water_a.kind = Types.NodeKind.WATER
+		water_a.pos = boat_crossing - normal * 45.0
+		var water_b := MapNode.new()
+		water_b.id = GraphManager.WATER_VIA_BASE + 101
+		water_b.kind = Types.NodeKind.WATER
+		water_b.pos = boat_crossing + normal * 45.0
+		GraphManager._water[water_a.id] = water_a
+		GraphManager._water[water_b.id] = water_b
+		var boat_edge_id: int = GraphManager._add_boat_edge(water_a.id, water_b.id, [], false, false)
+		var boat := RescueManager.Vehicle.new()
+		boat.type = Types.VehicleType.BOAT
+		boat.state_id = Types.VehicleState.EN_ROUTE
+		boat.position = boat_crossing
+		boat.heading = water_a.pos.direction_to(water_b.pos)
+		boat.current_node = water_a.id
+		boat.path = PathResult.new()
+		boat.path.found = true
+		boat.path.node_ids.append_array([water_a.id, water_b.id])
+		boat.path.edge_ids.append(boat_edge_id)
+		_check(RescueManager.under_highway(boat), 'ca-nô trên cạnh boat_only được nhận diện khi cắt qua thân highway')
+		boat._update_occlusion_z()
+		_check(boat.z_index == RescueManager.HIGHWAY_UNDER_Z
+				and boat.z_index + 2 < 1,
+				'ca-nô được vẽ dưới highway (VehicleLayer z=2, highway z=1)')
+		boat.free()
+
 
 func _highway_deviation(points: PackedVector2Array) -> float:
 	if points.is_empty():
@@ -229,6 +278,49 @@ func _highway_deviation(points: PackedVector2Array) -> float:
 	for point in points:
 		deviation = maxf(deviation, absf((point - midpoint).dot(normal)))
 	return deviation
+
+
+func _test_vehicle_turn() -> void:
+	print('\n== Xe ôm cua ở nút giao')
+	_fresh()
+	var center := Vector2i(20, 8)
+	var from_id := GraphManager.extend_road(-1, center + Vector2i(-1, 0))
+	var junction_id := GraphManager.extend_road(from_id, center)
+	var north_id := GraphManager.extend_road(junction_id, center + Vector2i(0, -1))
+	var goal_id := GraphManager.extend_road(north_id, center + Vector2i(0, -2))
+	GraphManager.extend_road(junction_id, center + Vector2i(1, 0))
+	GraphManager.extend_road(junction_id, center + Vector2i(0, 1))
+	if from_id < 0 or junction_id < 0 or north_id < 0 or goal_id < 0:
+		_check(false, 'tạo được đường thử góc 90 độ')
+		return
+	var path := GraphManager.find_path(from_id, goal_id, Types.VehicleType.TRUCK)
+	_check(path.found and path.node_ids.size() == 4 and RescueManager.junction_kind(junction_id) == RescueManager.JUNCTION_YIELD,
+			'lộ trình đi qua nút giao bốn nhánh')
+	if not path.found or path.node_ids.size() != 4:
+		return
+	var truck := RescueManager.Vehicle.new()
+	truck.type = Types.VehicleType.TRUCK
+	truck.state_id = Types.VehicleState.EN_ROUTE
+	truck.current_node = from_id
+	truck.position = GraphManager.get_map_node(from_id).pos
+	truck.heading = Vector2.RIGHT
+	truck.path = path
+	var max_heading_step := 0.0
+	var completed_turn := false
+	for _frame in 360:
+		var previous_heading := truck.heading
+		truck.advance(1.0 / 60.0)
+		if truck.path_index >= 1:
+			max_heading_step = maxf(max_heading_step,
+					absf(wrapf(truck.heading.angle() - previous_heading.angle(), -PI, PI)))
+			if truck.waypoints.is_empty():
+				completed_turn = true
+				break
+	_check(completed_turn and truck.current_node == junction_id and truck.path_index == 1,
+			'xe hoàn tất cua bằng các điểm trung gian mà không bỏ route tại nút')
+	_check(completed_turn and truck.heading.dot(Vector2.UP) > 0.95 and max_heading_step < deg_to_rad(30.0),
+			'hướng xe đổi dần qua góc 90 độ, không bẻ gấp')
+	truck.free()
 
 
 func _test_segments() -> void:

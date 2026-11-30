@@ -17,6 +17,8 @@ const BACKDROP_PADDING := Vector2(3200.0, 2400.0)
 const MIN_ZOOM_FACTOR := 1.0  # 1× mức fit-map: hiển thị trọn bản đồ 1280×720
 const MAX_ZOOM_FACTOR := 2.0  # 2× mức fit-map theo baseline prototype
 const ZOOM_STEP := 1.15       # hệ số mỗi nấc con lăn chuột
+const EDGE_SCROLL_MARGIN := 24.0
+const CAMERA_PAN_SPEED := 700.0  # tốc độ màn hình px/giây, độc lập với zoom
 
 ## Chỉ cho zoom tay khi đang trong lượt chơi (PLAYING / WAVE_BREAK); scene test có thể tắt cờ này.
 @export var only_in_round := true
@@ -51,11 +53,59 @@ func _ready() -> void:
 		vp.size_changed.connect(_on_viewport_size_changed)
 
 
+func _process(delta: float) -> void:
+	if get_tree() != null and get_tree().paused:
+		return
+	if only_in_round and not _in_round():
+		return
+	if _tween != null and _tween.is_running():
+		return
+	var vp := get_viewport()
+	if vp == null:
+		return
+	var keyboard := Vector2.ZERO
+	if Input.is_key_pressed(KEY_A):
+		keyboard.x -= 1.0
+	if Input.is_key_pressed(KEY_D):
+		keyboard.x += 1.0
+	if Input.is_key_pressed(KEY_W):
+		keyboard.y -= 1.0
+	if Input.is_key_pressed(KEY_S):
+		keyboard.y += 1.0
+	var direction := pan_direction(vp.get_mouse_position(), vp.get_visible_rect().size, keyboard)
+	if direction.is_zero_approx():
+		return
+	_pan_camera(direction, delta)
+
+
+func _pan_camera(direction: Vector2, delta: float) -> void:
+	var world_speed := CAMERA_PAN_SPEED / maxf(camera.zoom.x, 0.001)
+	var viewport_size := _viewport_size()
+	camera.position = clamp_camera_position(
+			camera.position + direction * world_speed * delta,
+			camera.zoom.x, viewport_size)
+
+
 # Mức zoom fit toàn bộ bản đồ 16:9 vào viewport bất kỳ mà không kéo giãn (zoom X == zoom Y).
 static func compute_fit_zoom(viewport_size: Vector2) -> float:
 	if viewport_size.x <= 0.0 or viewport_size.y <= 0.0:
 		return 1.0
 	return minf(viewport_size.x / MAP_SIZE.x, viewport_size.y / MAP_SIZE.y)
+
+
+static func pan_direction(mouse_pos: Vector2, viewport_size: Vector2,
+		keyboard_direction: Vector2 = Vector2.ZERO) -> Vector2:
+	var direction := keyboard_direction
+	if Rect2(Vector2.ZERO, viewport_size).has_point(mouse_pos):
+		if mouse_pos.x <= EDGE_SCROLL_MARGIN:
+			direction.x -= 1.0
+		elif mouse_pos.x >= viewport_size.x - EDGE_SCROLL_MARGIN:
+			direction.x += 1.0
+		if mouse_pos.y <= EDGE_SCROLL_MARGIN:
+			direction.y -= 1.0
+		elif mouse_pos.y >= viewport_size.y - EDGE_SCROLL_MARGIN:
+			direction.y += 1.0
+	return direction.normalized() if not direction.is_zero_approx() else Vector2.ZERO
 
 
 # Đổi tọa độ điểm trên viewport về tọa độ bản đồ theo vị trí/zoom hiện tại của camera.

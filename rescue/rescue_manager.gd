@@ -28,6 +28,8 @@ const MIN_EDGE_SPEED_FACTOR := 0.5   # tốc độ tối thiểu khi đi hết c
 const STRANDED_RETRY := 0.5          # giây giữa hai lần xe kẹt thử tìm đường
 const BONUS_TIME_RATIO := 0.5        # còn quá nửa thời gian thì được thưởng
 const ARRIVE_EPSILON := 0.5          # sai số khi tới node (px)
+const ROAD_TURN_RADIUS := 14.0       # xe bắt đầu ôm cua trước tâm nút đường thường
+const ROAD_TURN_STEPS := 8            # số điểm nội suy cho một lượt rẽ
 # Kẹt xe: chỉ dùng khoảng cách và đồ thị, không dùng vật lý.
 const FOLLOW_GAP := 34.0             # xe phía trước cùng làn gần hơn mức này (px) thì chạy chậm
 const STOP_GAP := 20.0               # gần hơn mức này thì dừng chờ
@@ -280,6 +282,9 @@ class Vehicle extends Node2D:
 			_state.update(self, delta)
 		_update_lane(delta)
 		_update_visible()
+		_update_occlusion_z()
+
+	func _update_occlusion_z() -> void:
 		if type == Types.VehicleType.BOAT and RescueManager.under_bridge(self):
 			z_index = BOAT_UNDER_Z
 		else:
@@ -403,6 +408,11 @@ class Vehicle extends Node2D:
 			if type == Types.VehicleType.BOAT and RescueManager._redirect_boat_departure(self, next_id):
 				return path.edge_ids.is_empty()
 			var target := RescueManager.arrive_pos(self, next_id)
+			var next_edge: Edge = RescueManager.g().get_edge(path.edge_ids[path_index + 1]) \
+					if path_index + 1 < path.edge_ids.size() else null
+			var turn_points := _road_turn_points(edge, next_id, next_edge)
+			if not turn_points.is_empty():
+				target = turn_points[0]
 			if type == Types.VehicleType.BOAT and not RescueManager._boat_segment_open(position, target):
 				# A replan starts at the last graph node. The vessel may still be on its old edge.
 				var anchor: MapNode = RescueManager.g().get_map_node(current_node)
@@ -453,13 +463,46 @@ class Vehicle extends Node2D:
 			_entered_road_edge = -1
 			current_node = next_id
 			path_index += 1
-			var next_edge: Edge = RescueManager.g().get_edge(path.edge_ids[path_index]) if path_index < path.edge_ids.size() else null
+			if not turn_points.is_empty():
+				for i in range(1, turn_points.size()):
+					waypoints.append(turn_points[i])
+				return false
+			next_edge = RescueManager.g().get_edge(path.edge_ids[path_index]) if path_index < path.edge_ids.size() else null
 			if next_edge == null or next_edge.is_ferry:
 				current_speed = 0.0
 				target_speed = 0.0
 			if not _next_edge_same_segment(edge):
 				return true
 		return path_index >= path.edge_ids.size()
+
+	func _road_turn_points(edge: Edge, junction_id: int, next_edge: Edge) -> PackedVector2Array:
+		if type == Types.VehicleType.BOAT or edge.is_highway or edge.is_ferry or edge.boat_only \
+				or next_edge == null or next_edge.is_highway or next_edge.is_ferry or next_edge.boat_only \
+				or RescueManager.junction_kind(junction_id) == JUNCTION_RING:
+			return PackedVector2Array()
+		var from: MapNode = RescueManager.g().get_map_node(path.node_ids[path_index])
+		var junction: MapNode = RescueManager.g().get_map_node(junction_id)
+		var to: MapNode = RescueManager.g().get_map_node(path.node_ids[path_index + 2])
+		if from == null or junction == null or to == null \
+				or from.kind != Types.NodeKind.ROAD or junction.kind != Types.NodeKind.ROAD \
+				or to.kind != Types.NodeKind.ROAD:
+			return PackedVector2Array()
+		var incoming := from.pos.direction_to(junction.pos)
+		var outgoing := junction.pos.direction_to(to.pos)
+		var direction_dot := incoming.dot(outgoing)
+		if direction_dot > 0.999 or direction_dot < -0.8:
+			return PackedVector2Array()
+		var radius := minf(ROAD_TURN_RADIUS, minf(edge.length, next_edge.length) * 0.3)
+		if radius <= ARRIVE_EPSILON:
+			return PackedVector2Array()
+		var start := junction.pos - incoming * radius
+		var end := junction.pos + outgoing * radius
+		var points := PackedVector2Array([start])
+		for i in range(1, ROAD_TURN_STEPS + 1):
+			var t := float(i) / ROAD_TURN_STEPS
+			var inverse := 1.0 - t
+			points.append(start * inverse * inverse + junction.pos * 2.0 * inverse * t + end * t * t)
+		return points
 
 	# Look ahead across short tiles so braking can begin before entering the last edge.
 	func _lookahead_speed_limit(distance: float, brake: float, delta: float) -> float:
@@ -1357,6 +1400,16 @@ func light_green(node_id: int, heading: Vector2) -> bool:
 	return axis == phase
 
 
+func _vehicle_approach_direction(v: Vehicle) -> Vector2:
+	if v.path == null or v.path_index < 0 or v.path_index + 1 >= v.path.node_ids.size():
+		return v.heading
+	var from: MapNode = g().get_map_node(v.path.node_ids[v.path_index])
+	var to: MapNode = g().get_map_node(v.path.node_ids[v.path_index + 1])
+	if from == null or to == null:
+		return v.heading
+	return from.pos.direction_to(to.pos)
+
+
 # Xe đang chạy trong vòng xoay: cách tâm nút vòng xoay vừa rời hoặc sắp tới dưới JUNCTION_RADIUS.
 # Xe u đang chạy trên một cạnh của vòng xoay ring.
 func _on_ring(u: Vehicle, ring: int) -> bool:
@@ -1395,7 +1448,8 @@ func congestion_factor(v: Vehicle, others: Array = [], brake_ahead := false) -> 
 		approaching = dv >= JUNCTION_RADIUS - ARRIVE_EPSILON and dv <= JUNCTION_APPROACH + anticipation
 	var ring: int = g().ring_of(nxt) if kind == JUNCTION_RING else -1
 	var entering_ring: bool = ring != -1 and not g().is_ring_edge(v.path.edge_ids[v.path_index])  # từ ngoài nhập vào vòng
-	if approaching and kind == JUNCTION_LIGHT and not light_green(nxt, v.heading):
+	if approaching and kind == JUNCTION_LIGHT \
+			and not light_green(nxt, _vehicle_approach_direction(v)):
 		v.at_red = true
 		if not brake_ahead:
 			return 0.0

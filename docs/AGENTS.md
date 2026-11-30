@@ -99,7 +99,9 @@ vượt sông, và xử lý SOS trong các đợt chơi.
 
 - `game/score_system.gd`: điểm, quỹ cứu trợ, số SOS thành công/thất bại.
 - `game/stage_view.gd`: camera và vùng chơi mở dần theo stage khai báo trong
-  bản đồ.
+  bản đồ; hỗ trợ zoom con lăn, pan bằng WASD và đưa chuột sát mép viewport.
+- `game/terrain_palette.gd` và `.gdshader`: tô vùng địa hình theo độ cao/bờ sông
+  từ dữ liệu lưới của map đang tải, giữ nguyên hình sông của ảnh nền.
 - `ui/`: menu, HUD, pause, hướng dẫn, cửa hàng, kết quả, SOS/cảnh báo, audio.
   UI lắng nghe EventBus và gọi API công khai, không truy cập trực tiếp scene
   nội bộ của module khác.

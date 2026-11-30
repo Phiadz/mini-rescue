@@ -1,7 +1,7 @@
 extends Node
 ## Bộ test tự động chuyên sâu cho phần việc Người E:
 ## - Cấu hình viewport 16:10 (1920×1200), map 16:9 chính giữa không méo, nền đệm #151e28.
-## - Camera StageView: zoom hướng con trỏ (kể cả bước chạm trần 2×), không trôi khi quá trần,
+## - Camera StageView: zoom hướng con trỏ, WASD / mép màn hình để pan, không trôi khi quá trần,
 ##   tự căn tâm ở min zoom, khóa khi pause, thích ứng đổi độ phân giải, phối hợp vẽ đường & click SOS khi đang zoom.
 ## - Card Draft UI (RewardPopup): 4 thẻ, bundle nhiều reward, 8 template baseline, chặn double-click,
 ##   chỉ phát card_selected khi backend chấp nhận, mở khóa khi từ chối, bắt lỗi kiểu dữ liệu chặt chẽ,
@@ -61,6 +61,15 @@ func _test_stage_view_camera_and_zoom() -> void:
 			"fit_zoom ở 1440×900 (16:10 nhỏ) bằng 1.125")
 	_check(is_equal_approx(StageViewScript.MIN_ZOOM_FACTOR, 1.0) and is_equal_approx(StageViewScript.MAX_ZOOM_FACTOR, 2.0),
 			"giới hạn zoom prototype là 1×..2× mức fit-map")
+	var left_edge_pan := StageViewScript.pan_direction(Vector2(8, 600), Vector2(1920, 1200))
+	var top_right_pan := StageViewScript.pan_direction(Vector2(1912, 8), Vector2(1920, 1200))
+	var combined_pan := StageViewScript.pan_direction(Vector2(960, 600), Vector2(1920, 1200), Vector2.RIGHT)
+	_check(left_edge_pan.is_equal_approx(Vector2.LEFT)
+			and top_right_pan.is_equal_approx(Vector2(1, -1).normalized())
+			and combined_pan.is_equal_approx(Vector2.RIGHT),
+			"pan mép màn hình nhận đúng hướng và chuẩn hóa khi ở góc")
+	_check(StageViewScript.pan_direction(Vector2(-10, 600), Vector2(1920, 1200)).is_zero_approx(),
+			"chuột ngoài viewport không kích hoạt pan mép")
 
 	var sub_vp := SubViewport.new()
 	sub_vp.size = Vector2i(1920, 1200)
@@ -161,6 +170,12 @@ func _test_stage_view_camera_and_zoom() -> void:
 	await _frames(2)
 	_check(is_equal_approx(sv_root.camera.zoom.x, after_wheel), "khi game tạm dừng / mở draft, con lăn không làm đổi zoom")
 	get_tree().paused = false
+
+	sv_root.apply({"center": [640, 360], "zoom": 1.8}, false)
+	var before_keyboard_pan: Vector2 = sv_root.camera.position
+	sv_root.call("_pan_camera", Vector2.RIGHT, 1.0)
+	_check(sv_root.camera.position.x > before_keyboard_pan.x,
+			"pan di chuyển camera và vẫn tuân thủ zoom/tỉ lệ viewport")
 
 	sv_root.queue_free()
 	await _frames(1)

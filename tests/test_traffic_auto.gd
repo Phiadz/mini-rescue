@@ -199,7 +199,7 @@ func _test_light() -> void:
 	var c := Vector2i(8, 14)
 	var w := GraphManager.extend_road(-1, c - Vector2i(1, 0))
 	var x := GraphManager.extend_road(w, c)
-	GraphManager.extend_road(x, c + Vector2i(1, 0))
+	var e := GraphManager.extend_road(x, c + Vector2i(1, 0))
 	var n := GraphManager.extend_road(x, c - Vector2i(0, 1))
 	GraphManager.extend_road(x, c + Vector2i(0, 1))
 	_check(RescueManager.junction_kind(x) == RescueManager.JUNCTION_YIELD, 'ngã tư chưa đặt đèn vẫn là junction thường')
@@ -226,6 +226,11 @@ func _test_light() -> void:
 	RescueManager._clock += RescueManager.LIGHT_PHASE
 	_check(RescueManager.congestion_factor(west, [west]) == 1.0 and not west.at_red, 'sau một pha: trục ngang xanh, xe phía tây đi')
 	_check(RescueManager.congestion_factor(north, [north]) == 0.0 and north.at_red, 'sau một pha: trục dọc đỏ, xe phía bắc dừng')
+	west.heading = Vector2.DOWN
+	_check(RescueManager.congestion_factor(west, [west]) == 1.0 and not west.at_red,
+			'pha đèn lấy hướng nhánh đường xe đang đi, không lấy hướng xe có thể đang lệch')
+	west.heading = Vector2.RIGHT
+	_test_light_vehicle_crossing(w, x, e, cp)
 	var crossing = _car(22, cp - Vector2(0, 10), n, x)
 	_check(RescueManager.congestion_factor(west, [west, crossing]) == 0.0, 'đèn xanh vẫn nhường xe còn trong ngã tư đi cắt ngang')
 	RescueManager._clock -= RescueManager.LIGHT_PHASE
@@ -238,6 +243,29 @@ func _test_light() -> void:
 	_check(GameManager.get_inventory(Types.Reward.TRAFFIC_LIGHT) == 1, 'xóa đèn hoàn lại đúng một token')
 	_check(RescueManager.junction_kind(x) == RescueManager.JUNCTION_YIELD, 'xóa đèn trả junction về luật thường')
 	RescueManager._clock = saved_clock
+
+
+func _test_light_vehicle_crossing(from_id: int, junction_id: int, to_id: int, center: Vector2) -> void:
+	while RescueManager.light_green(junction_id, Vector2.RIGHT):
+		RescueManager._clock += 0.1
+	var vehicle = _car(24, GraphManager.get_map_node(from_id).pos, from_id, junction_id)
+	vehicle.path.node_ids.append(to_id)
+	vehicle.path.edge_ids.append(_edge_between(junction_id, to_id))
+	vehicle.current_node = from_id
+	vehicle.dest = to_id
+	RescueManager._vehicles[vehicle.id] = vehicle
+	var start_x: float = vehicle.position.x
+	for _frame in 30:
+		vehicle.advance(1.0 / 60.0)
+	_check(vehicle.position.x <= center.x - RescueManager.JUNCTION_RADIUS + 1.0,
+			"xe dừng trước nút khi trục ngang đang đỏ")
+	while not RescueManager.light_green(junction_id, Vector2.RIGHT):
+		RescueManager._clock += RescueManager.LIGHT_PHASE
+	for _frame in 90:
+		vehicle.advance(1.0 / 60.0)
+	_check(vehicle.position.x > center.x and vehicle.path_index >= 1,
+			"xe đi hết nút giao khi trục ngang đang xanh (x %.1f -> %.1f)" % [start_x, vehicle.position.x])
+	RescueManager._vehicles.erase(vehicle.id)
 
 
 # Luật nhường cũ vẫn dùng ở điểm có từ 3 đường vào (bản đồ không có cổng) và ở chữ T trước cổng nhà.
