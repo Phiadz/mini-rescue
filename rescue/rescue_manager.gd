@@ -29,7 +29,8 @@ const STRANDED_RETRY := 0.5          # giây giữa hai lần xe kẹt thử tì
 const BONUS_TIME_RATIO := 0.5        # còn quá nửa thời gian thì được thưởng
 const ARRIVE_EPSILON := 0.5          # sai số khi tới node (px)
 const ROAD_TURN_RADIUS := 14.0       # xe bắt đầu ôm cua trước tâm nút đường thường
-const ROAD_TURN_STEPS := 8            # số điểm nội suy cho một lượt rẽ
+const ROAD_TURN_STEPS := 12          # số điểm nội suy cho một lượt rẽ
+const ROAD_TURN_LATERAL_ACCEL := 1100.0
 # Kẹt xe: chỉ dùng khoảng cách và đồ thị, không dùng vật lý.
 const FOLLOW_GAP := 34.0             # xe phía trước cùng làn gần hơn mức này (px) thì chạy chậm
 const STOP_GAP := 20.0               # gần hơn mức này thì dừng chờ
@@ -147,8 +148,16 @@ class Vehicle extends Node2D:
 	var type: int
 	var hub_id: int
 	var request: SosRequest
+	var _turning := false
+	var _turn_speed_limit := INF
+	var _turn_radius := 0.0
 	var path: PathResult:
 		set(value):
+			if _turning:
+				_turning = false
+				_turn_speed_limit = INF
+				_turn_radius = 0.0
+				waypoints.clear()
 			if value == null or value.edge_ids.is_empty() or value.edge_ids[0] != _entered_road_edge:
 				_entered_road_edge = -1
 			path = value
@@ -378,6 +387,8 @@ class Vehicle extends Node2D:
 			return false
 		if path == null or path_index >= path.edge_ids.size():
 			return true
+		if _turning:
+			return _advance_turn(delta)
 		if not waypoints.is_empty():
 			maneuver(delta)
 			return false
@@ -410,7 +421,9 @@ class Vehicle extends Node2D:
 			var target := RescueManager.arrive_pos(self, next_id)
 			var next_edge: Edge = RescueManager.g().get_edge(path.edge_ids[path_index + 1]) \
 					if path_index + 1 < path.edge_ids.size() else null
-			var turn_points := _road_turn_points(edge, next_id, next_edge)
+			var turn_profile := _road_turn_profile(edge, next_id, next_edge)
+			var turn_points: PackedVector2Array = turn_profile.get("points", PackedVector2Array())
+			var turn_radius: float = turn_profile.get("radius", 0.0)
 			if not turn_points.is_empty():
 				target = turn_points[0]
 			if type == Types.VehicleType.BOAT and not RescueManager._boat_segment_open(position, target):
@@ -445,6 +458,8 @@ class Vehicle extends Node2D:
 			var jam := RescueManager.congestion_factor(self, [], true)
 			jam = settle_jam(jam, remaining)
 			var limit := Config.base_speed(type) * factor * jam
+			if not turn_points.is_empty():
+				ahead += turn_radius
 			var brake: float = Config.BRAKING[type]
 			var approach_limit := _lookahead_speed_limit(ahead, brake, remaining)
 			var stop_limit := _approach_speed(0.0, traffic_stop_distance, brake, remaining)
@@ -466,6 +481,11 @@ class Vehicle extends Node2D:
 			if not turn_points.is_empty():
 				for i in range(1, turn_points.size()):
 					waypoints.append(turn_points[i])
+				_turning = true
+				_turn_radius = turn_radius
+				_turn_speed_limit = minf(float(turn_profile.speed_limit),
+						minf(Config.base_speed(type) * factor,
+								Config.base_speed(type) * next_edge.speed_factor(type)))
 				return false
 			next_edge = RescueManager.g().get_edge(path.edge_ids[path_index]) if path_index < path.edge_ids.size() else null
 			if next_edge == null or next_edge.is_ferry:
@@ -475,26 +495,28 @@ class Vehicle extends Node2D:
 				return true
 		return path_index >= path.edge_ids.size()
 
-	func _road_turn_points(edge: Edge, junction_id: int, next_edge: Edge) -> PackedVector2Array:
+	func _road_turn_profile(edge: Edge, junction_id: int, next_edge: Edge, route_index := -1) -> Dictionary:
 		if type == Types.VehicleType.BOAT or edge.is_highway or edge.is_ferry or edge.boat_only \
-				or next_edge == null or next_edge.is_highway or next_edge.is_ferry or next_edge.boat_only \
-				or RescueManager.junction_kind(junction_id) == JUNCTION_RING:
-			return PackedVector2Array()
-		var from: MapNode = RescueManager.g().get_map_node(path.node_ids[path_index])
+				or next_edge == null or next_edge.is_highway or next_edge.is_ferry or next_edge.boat_only:
+			return {}
+		var index := path_index if route_index < 0 else route_index
+		if index + 2 >= path.node_ids.size():
+			return {}
+		var from: MapNode = RescueManager.g().get_map_node(path.node_ids[index])
 		var junction: MapNode = RescueManager.g().get_map_node(junction_id)
-		var to: MapNode = RescueManager.g().get_map_node(path.node_ids[path_index + 2])
+		var to: MapNode = RescueManager.g().get_map_node(path.node_ids[index + 2])
 		if from == null or junction == null or to == null \
 				or from.kind != Types.NodeKind.ROAD or junction.kind != Types.NodeKind.ROAD \
 				or to.kind != Types.NodeKind.ROAD:
-			return PackedVector2Array()
+			return {}
 		var incoming := from.pos.direction_to(junction.pos)
 		var outgoing := junction.pos.direction_to(to.pos)
 		var direction_dot := incoming.dot(outgoing)
 		if direction_dot > 0.999 or direction_dot < -0.8:
-			return PackedVector2Array()
+			return {}
 		var radius := minf(ROAD_TURN_RADIUS, minf(edge.length, next_edge.length) * 0.3)
 		if radius <= ARRIVE_EPSILON:
-			return PackedVector2Array()
+			return {}
 		var start := junction.pos - incoming * radius
 		var end := junction.pos + outgoing * radius
 		var points := PackedVector2Array([start])
@@ -502,7 +524,63 @@ class Vehicle extends Node2D:
 			var t := float(i) / ROAD_TURN_STEPS
 			var inverse := 1.0 - t
 			points.append(start * inverse * inverse + junction.pos * 2.0 * inverse * t + end * t * t)
-		return points
+		var angle := acos(clampf(direction_dot, -1.0, 1.0))
+		var curve_radius := 2.0 * radius / maxf(absf(sin(angle)), 0.001)
+		var speed_limit := minf(Config.base_speed(type), sqrt(ROAD_TURN_LATERAL_ACCEL * curve_radius))
+		return {points = points, radius = radius, speed_limit = speed_limit}
+
+	func _advance_turn(delta: float) -> bool:
+		if path == null or path_index >= path.edge_ids.size():
+			_turning = false
+			_turn_speed_limit = INF
+			_turn_radius = 0.0
+			waypoints.clear()
+			return true
+		var edge: Edge = RescueManager.g().get_edge(path.edge_ids[path_index])
+		if edge == null:
+			_cut()
+			return true
+		var factor := edge.speed_factor(type)
+		if factor <= 0.0:
+			if type == Types.VehicleType.BOAT or edge.suspended:
+				_cut()
+				return true
+			if type == Types.VehicleType.TRUCK and edge.state == Types.EdgeState.DEEP \
+					and _entered_road_edge != edge.id:
+				_cut(false)
+				return true
+			factor = MIN_EDGE_SPEED_FACTOR
+		var remaining := delta
+		while not waypoints.is_empty() and remaining > 0.0:
+			var target: Vector2 = waypoints[0]
+			var curve_distance := position.distance_to(target)
+			for i in range(1, waypoints.size()):
+				curve_distance += waypoints[i - 1].distance_to(waypoints[i])
+			var distance_to_next_node := curve_distance + maxf(0.0, edge.length - _turn_radius)
+			var jam := settle_jam(RescueManager.congestion_factor(self, [], true), remaining)
+			var limit := minf(_turn_speed_limit, Config.base_speed(type) * factor * jam)
+			limit = minf(limit, _lookahead_speed_limit(
+					distance_to_next_node, Config.BRAKING[type], remaining))
+			limit = minf(limit, _approach_speed(0.0, traffic_stop_distance,
+					Config.BRAKING[type], remaining))
+			if position.distance_to(target) > ARRIVE_EPSILON:
+				heading = position.direction_to(target)
+			var previous_position := position
+			remaining = _drive_to(target, limit, traffic_stop_distance, remaining)
+			if remaining < 0.0:
+				if type == Types.VehicleType.TRUCK and position != previous_position:
+					var junction: MapNode = RescueManager.g().get_map_node(current_node)
+					var next: MapNode = RescueManager.g().get_map_node(path.node_ids[path_index + 1])
+					if junction != null and next != null \
+							and (position - junction.pos).dot(junction.pos.direction_to(next.pos)) > 0.0:
+						_entered_road_edge = edge.id
+				return false
+			waypoints.pop_front()
+		if waypoints.is_empty():
+			_turning = false
+			_turn_speed_limit = INF
+			_turn_radius = 0.0
+		return false
 
 	# Look ahead across short tiles so braking can begin before entering the last edge.
 	func _lookahead_speed_limit(distance: float, brake: float, delta: float) -> float:
@@ -520,14 +598,19 @@ class Vehicle extends Node2D:
 			if type != Types.VehicleType.BOAT:
 				var junction := path.node_ids[i + 1]
 				var kind := RescueManager.junction_kind(junction)
-				if kind != JUNCTION_NONE:
-					var turn := base * Config.JUNCTION_SPEED_FACTOR
-					if i > path_index and kind == JUNCTION_LIGHT:
-						var from: MapNode = RescueManager.g().get_map_node(path.node_ids[i])
-						var to: MapNode = RescueManager.g().get_map_node(junction)
-						if not RescueManager.light_green(junction, from.pos.direction_to(to.pos)):
-							turn = 0.0
-					result = minf(result, _approach_speed(turn, maxf(0.0, distance - JUNCTION_RADIUS), brake, delta))
+				var incoming: Edge = RescueManager.g().get_edge(path.edge_ids[i])
+				var turn_profile := _road_turn_profile(incoming, junction, next, i)
+				if not turn_profile.is_empty():
+					var turn_speed: float = minf(float(turn_profile.speed_limit), base * next_factor)
+					var turn_distance := maxf(0.0, distance - float(turn_profile.radius))
+					result = minf(result, _approach_speed(turn_speed, turn_distance, brake, delta))
+				if kind == JUNCTION_LIGHT:
+					var from: MapNode = RescueManager.g().get_map_node(path.node_ids[i])
+					var to: MapNode = RescueManager.g().get_map_node(junction)
+					if from != null and to != null \
+							and not RescueManager.light_green(junction, from.pos.direction_to(to.pos)):
+						var stop_distance := maxf(0.0, distance - JUNCTION_RADIUS)
+						result = minf(result, _approach_speed(0.0, stop_distance, brake, delta))
 			if distance > horizon:
 				break
 			distance += next.length
@@ -783,12 +866,11 @@ class Vehicle extends Node2D:
 			offset.x = -PARK_OFFSET if type == Types.VehicleType.TRUCK else PARK_OFFSET
 		var icon := _vehicle_icon()
 		var icon_size := _vehicle_icon_size()
-		var left := heading.x < 0.0  # lật hình để xe không chổng ngược khi đi sang trái
 		var sc: float = RescueManager.draw_scale(self)
 
 		if on_ferry:
 			# Xe đỗ trên sàn phà: chỉ vẽ icon xe, thân phà và vệt rẽ nước do FerryLayer vẽ
-			draw_set_transform(Vector2.ZERO, heading.angle() + (PI if left else 0.0), Vector2(-sc if left else sc, sc))
+			draw_set_transform(Vector2.ZERO, heading.angle(), Vector2(sc, sc))
 			draw_texture_rect(icon, Rect2(-icon_size / 2.0, icon_size), false)
 			draw_set_transform(Vector2.ZERO)
 		else:
@@ -796,7 +878,7 @@ class Vehicle extends Node2D:
 			if type == Types.VehicleType.BOAT:
 				_draw_water_wake(offset, icon_size.x * 0.4, icon_size.y * 0.4, 11.0)
 
-			draw_set_transform(offset, heading.angle() + (PI if left else 0.0), Vector2(-sc if left else sc, sc))
+			draw_set_transform(offset, heading.angle(), Vector2(sc, sc))
 			draw_texture_rect(icon, Rect2(-icon_size / 2.0, icon_size), false)
 			draw_set_transform(Vector2.ZERO)
 		if state_id == Types.VehicleState.STRANDED:
@@ -1664,6 +1746,63 @@ func debug_spawn_sos(amount: int) -> int:
 			break
 		spawned += 1
 	return spawned
+
+
+func debug_spawn_congestion(amount: int) -> int:
+	if not OS.is_debug_build():
+		push_warning("RescueManager.debug_spawn_congestion is only available in debug builds.")
+		return 0
+	var target := _debug_congestion_target()
+	if target == -1:
+		push_warning("RescueManager.debug_spawn_congestion: no reachable district in the current play area.")
+		return 0
+	var spawned := 0
+	for _i in maxi(0, amount):
+		var req := SosFactory.create(_next_req_id, _wave, [target])
+		if req == null:
+			break
+		_next_req_id += 1
+		_requests[req.id] = req
+		EventBus.sos_spawned.emit(req.id, req.node_id, req.supply, req.time_total)
+		spawned += 1
+	if spawned > 0:
+		for hub: Hub in _hubs.values():
+			for supply in [Types.SupplyType.FOOD, Types.SupplyType.MEDICAL]:
+				hub.stock[supply] = Config.STOCK_MAX
+				EventBus.stock_changed.emit(hub.id, supply, hub.stock[supply])
+		_dirty = true
+	return spawned
+
+
+func debug_traffic_stats() -> Dictionary:
+	var moving := 0
+	var jammed := 0
+	for vehicle: Vehicle in _vehicles.values():
+		if not is_instance_valid(vehicle) or not vehicle.is_moving():
+			continue
+		moving += 1
+		if vehicle.jammed:
+			jammed += 1
+	return {moving = moving, jammed = jammed}
+
+
+func _debug_congestion_target() -> int:
+	var target := -1
+	var target_cost := -INF
+	for id in g().get_node_ids():
+		var node: MapNode = g().get_map_node(id)
+		if node == null or node.kind != Types.NodeKind.DISTRICT or not GameManager.is_in_play(node.pos):
+			continue
+		var nearest_hub_cost := INF
+		for hub_id in _hubs:
+			var path: PathResult = g().find_path(int(hub_id), id, Types.VehicleType.TRUCK)
+			if path.found:
+				nearest_hub_cost = minf(nearest_hub_cost, path.cost)
+		if nearest_hub_cost < INF and nearest_hub_cost > target_cost:
+			target = id
+			target_cost = nearest_hub_cost
+	return target
+
 
 # ===== Cổng, chỗ đỗ, nhà mọc dần (bản đồ có cổng) =====
 # Vị trí xe dừng ở node: điểm có cổng thì dừng trên lối vào, ngay trước mép tòa nhà (không đè lên icon); điểm không cổng ở tâm.

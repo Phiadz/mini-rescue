@@ -21,7 +21,6 @@ const HIGHWAY_SPEED_FACTOR := 1.5
 # Pixels per second squared, indexed by Types.VehicleType in enum order.
 const ACCELERATION := [95.0, 65.0, 170.0, 120.0]
 const BRAKING := [290.0, 210.0, 380.0, 340.0]
-const JUNCTION_SPEED_FACTOR := 0.65
 
 # --- Lũ ---
 const SHALLOW_MAX := 15.0

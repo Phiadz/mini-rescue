@@ -304,15 +304,32 @@ func _test_vehicle_turn() -> void:
 	truck.current_node = from_id
 	truck.position = GraphManager.get_map_node(from_id).pos
 	truck.heading = Vector2.RIGHT
+	truck.current_speed = Config.base_speed(truck.type)
 	truck.path = path
+	var incoming: Edge = GraphManager.get_edge(path.edge_ids[0])
+	var outgoing: Edge = GraphManager.get_edge(path.edge_ids[1])
+	var turn_profile: Dictionary = truck._road_turn_profile(incoming, junction_id, outgoing)
+	_check(not turn_profile.is_empty()
+			and float(turn_profile.speed_limit) < Config.base_speed(truck.type)
+			and float(turn_profile.speed_limit) > Config.base_speed(truck.type) * 0.8,
+			"cua 90 độ đặt giới hạn tốc độ vừa phải theo độ cong")
 	var max_heading_step := 0.0
 	var completed_turn := false
+	var entry_speed := -1.0
+	var min_turn_speed := INF
+	var max_deceleration := 0.0
 	for _frame in 360:
 		var previous_heading := truck.heading
+		var previous_speed := truck.current_speed
 		truck.advance(1.0 / 60.0)
+		max_deceleration = maxf(max_deceleration, previous_speed - truck.current_speed)
 		if truck.path_index >= 1:
 			max_heading_step = maxf(max_heading_step,
 					absf(wrapf(truck.heading.angle() - previous_heading.angle(), -PI, PI)))
+			if truck._turning:
+				if entry_speed < 0.0:
+					entry_speed = truck.current_speed
+				min_turn_speed = minf(min_turn_speed, truck.current_speed)
 			if truck.waypoints.is_empty():
 				completed_turn = true
 				break
@@ -320,6 +337,11 @@ func _test_vehicle_turn() -> void:
 			'xe hoàn tất cua bằng các điểm trung gian mà không bỏ route tại nút')
 	_check(completed_turn and truck.heading.dot(Vector2.UP) > 0.95 and max_heading_step < deg_to_rad(30.0),
 			'hướng xe đổi dần qua góc 90 độ, không bẻ gấp')
+	_check(entry_speed > Config.base_speed(truck.type) * 0.8
+			and min_turn_speed > Config.base_speed(truck.type) * 0.8,
+			'xe giữ tốc độ hợp lý xuyên suốt cua, không tụt xuống tốc độ maneuver')
+	_check(max_deceleration <= Config.BRAKING[truck.type] / 60.0 + 0.1,
+			'gia tốc phanh tuân theo giới hạn, không giảm tốc đột ngột')
 	truck.free()
 
 

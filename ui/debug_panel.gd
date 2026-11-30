@@ -1,6 +1,6 @@
 extends Control
 
-const PANEL_SIZE := Vector2(310.0, 360.0)
+const PANEL_SIZE := Vector2(310.0, 410.0)
 const PANEL_BG := Color("#121e2b")
 const PANEL_BORDER := Color("#426078")
 const INK := Color("#f2f8ff")
@@ -91,6 +91,7 @@ func _build_panel() -> void:
 	rows.add_child(_stats)
 	_add_action_row(rows, "Thêm nhà", 1, _on_add_houses)
 	_add_action_row(rows, "Gọi SOS", 1, _on_add_sos)
+	_add_action_row(rows, "SOS cùng tuyến", 8, _on_add_congestion)
 	_add_action_row(rows, "Thêm xe tải", 1, _on_add_trucks)
 	_add_action_row(rows, "Thêm ca-nô", 1, _on_add_boats)
 	_status = Label.new()
@@ -132,6 +133,12 @@ func _on_add_sos(amount: SpinBox) -> void:
 	_set_status("Đã gọi %d/%d SOS có tuyến cứu hộ." % [added, requested])
 
 
+func _on_add_congestion(amount: SpinBox) -> void:
+	var requested := int(amount.value)
+	var added: int = RescueManager.debug_spawn_congestion(requested)
+	_set_status("Đã tạo %d/%d SOS cùng điểm xa nhất để thử ùn tắc." % [added, requested])
+
+
 func _on_add_trucks(amount: SpinBox) -> void:
 	var requested := int(amount.value)
 	var added: int = RescueManager.debug_add_vehicles(Types.VehicleType.TRUCK, requested)
@@ -168,8 +175,10 @@ func _refresh_stats() -> void:
 			houses += 1
 	var wave := GameManager.get_current_wave() + 1
 	var active_sos: int = RescueManager.get_pending_requests().size()
-	_stats.text = "Wave %d  |  Nước %.0f  |  Nhà %d  |  SOS chờ %d" % [
-		wave, FloodManager.get_water_level(), houses, active_sos]
+	var traffic: Dictionary = RescueManager.debug_traffic_stats()
+	_stats.text = "Wave %d | Nước %.0f | Nhà %d | SOS chờ %d\nXe chạy %d | Ùn %d" % [
+		wave, FloodManager.get_water_level(), houses, active_sos,
+		int(traffic.moving), int(traffic.jammed)]
 
 
 func _update_visibility() -> void:

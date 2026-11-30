@@ -160,6 +160,9 @@ và test hiện hành. `project.godot` hiện vẫn đặt `config/name` là
   gameplay UI, hãy đọc
   [`docs/endless_gameplay_and_ui_plan.md`](docs/endless_gameplay_and_ui_plan.md)
   để biết mục tiêu và các quyết định thiết kế.
+- Khi kiểm tra lưu lượng xe, ùn tắc hoặc các nút trong bảng Debug, hãy đọc
+  [`docs/traffic_congestion_debug.md`](docs/traffic_congestion_debug.md) để
+  biết cách tạo stress test cùng tuyến và diễn giải số liệu.
 - Đọc thêm
   [`docs/endless_gameplay_team_assignments.md`](docs/endless_gameplay_team_assignments.md)
   để biết owner đề xuất, ranh giới file/API, thứ tự bàn giao và tiêu chí kiểm tra.

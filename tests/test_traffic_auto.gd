@@ -28,6 +28,7 @@ func _run() -> void:
 	_test_light()
 	_test_yield_point()
 	_test_penalty()
+	await _test_debug_congestion()
 	for c in _cars:
 		c.free()
 	print('\nKết quả: %d đạt, %d trượt' % [_passed, _failed])
@@ -114,9 +115,25 @@ func _test_junction() -> void:
 	_check(GraphManager.get_edges_of(t.j).size() == 3, 'ô (19, 14) là ngã ba')
 	_check(RescueManager.junction_kind(t.j) == RescueManager.JUNCTION_YIELD, 'ngã ba một ô chỉ là giao lộ: nhường theo khoảng cách')
 	_check(RescueManager.junction_kind(t.w) == RescueManager.JUNCTION_NONE, 'đầu đường không phải nút giao')
+	var clear_approach = _car(9, GraphManager.get_map_node(t.w).pos, t.w, t.j)
+	clear_approach.type = Types.VehicleType.TRUCK
+	clear_approach.path.node_ids.append(t.e)
+	clear_approach.path.edge_ids.append(_edge_between(t.j, t.e))
+	clear_approach.current_speed = Config.base_speed(clear_approach.type)
+	var clear_speed: float = clear_approach._lookahead_speed_limit(
+			35.0, Config.BRAKING[clear_approach.type], 1.0 / 60.0)
+	_check(clear_speed >= Config.base_speed(clear_approach.type) * 0.99,
+			'junction trống không làm xe giảm tốc vô cớ')
 	var jp: Vector2 = GraphManager.get_map_node(t.j).pos
 	var west = _car(10, jp - Vector2(35, 0), t.w, t.j)
 	var inside = _car(11, jp - Vector2(0, 18), t.n, t.j)
+	var blocked_factor: float = RescueManager.congestion_factor(
+			clear_approach, [clear_approach, inside], true)
+	var blocked_speed: float = clear_approach._approach_speed(
+			0.0, clear_approach.traffic_stop_distance, Config.BRAKING[clear_approach.type], 1.0 / 60.0)
+	_check(blocked_factor == 1.0 and clear_approach.traffic_stop_distance < INF
+			and blocked_speed < clear_speed,
+			'xe giảm tốc khi xe cắt ngang đang chiếm junction')
 	_check(RescueManager.congestion_factor(west, [west, inside]) == 0.0, 'xe đang ở trong ngã ba được đi trước, xe sắp vào phải chờ')
 	var far_north = _car(12, jp - Vector2(0, 42), t.n, t.j)
 	_check(RescueManager.congestion_factor(west, [west, far_north]) == 1.0
@@ -161,6 +178,21 @@ func _test_ring() -> void:
 	_check(GameManager.get_inventory(Types.Reward.ROUNDABOUT) == 0, 'đặt thành công tiêu thụ đúng một token')
 	_check(GraphManager.ring_of(west) != -1 and RescueManager.junction_kind(west) == RescueManager.JUNCTION_RING,
 			'roundabout đã đặt bật luật đi vòng')
+	var ring: Dictionary = GraphManager.get_rings()[0]
+	var ring_nodes: Array = ring.nodes
+	var ring_vehicle := RescueManager.Vehicle.new()
+	ring_vehicle.type = Types.VehicleType.TRUCK
+	ring_vehicle.path = PathResult.new()
+	ring_vehicle.path.node_ids.append_array([
+			int(ring_nodes[1]), int(ring_nodes[2]), int(ring_nodes[3])])
+	ring_vehicle.path.edge_ids.append_array([
+			_edge_between(int(ring_nodes[1]), int(ring_nodes[2])),
+			_edge_between(int(ring_nodes[2]), int(ring_nodes[3]))])
+	var ring_profile: Dictionary = ring_vehicle._road_turn_profile(
+			GraphManager.get_edge(ring_vehicle.path.edge_ids[0]), int(ring_nodes[2]),
+			GraphManager.get_edge(ring_vehicle.path.edge_ids[1]))
+	_check(not ring_profile.is_empty(), 'xe ôm cua mượt qua các nút trên roundabout')
+	ring_vehicle.free()
 	var layer := JunctionLayerScript.new()
 	add_child(layer)
 	_check(layer._rings.size() == 1, 'lớp giao lộ vẽ roundabout đã đặt')
@@ -323,6 +355,28 @@ func _test_penalty() -> void:
 			'xe đang chạy làm 3 cạnh sắp đi đắt thêm %.1f giây' % RescueManager.CONGESTION_PATH_COST)
 	_check(RescueManager.congestion_penalty(busy).is_empty(), 'xe tự tính lại đường không né chính nó')
 	RescueManager._vehicles.erase(99)
+	var spawned := RescueManager.debug_spawn_congestion(4)
+	var queued_requests := RescueManager.get_pending_requests()
+	var same_target := queued_requests.size() == 4
+	for request in queued_requests:
+		same_target = same_target and request.node_id == queued_requests[0].node_id
+	_check(spawned == 4 and same_target, 'debug stress tạo nhiều SOS trên cùng tuyến tới một điểm')
+	var traffic_stats: Dictionary = RescueManager.debug_traffic_stats()
+	_check(traffic_stats.has('moving') and traffic_stats.has('jammed'),
+			'debug traffic stats cung cấp số xe chạy và xe ùn')
+
+
+func _test_debug_congestion() -> void:
+	print('\n== Stress test đoàn xe cùng tuyến')
+	RescueManager._dispatch()
+	var observed_jam := false
+	for _frame in 900:
+		await get_tree().process_frame
+		var traffic: Dictionary = RescueManager.debug_traffic_stats()
+		if int(traffic.jammed) > 0:
+			observed_jam = true
+			break
+	_check(observed_jam, 'đoàn xe SOS cùng tuyến tạo được xe bám đuôi/ùn')
 
 
 func _check(ok: bool, label: String) -> void:
