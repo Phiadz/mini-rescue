@@ -12,6 +12,8 @@ var boat_only := false       # cạnh chỉ dành cho ca-nô: xe tải không đ
 var is_highway := false
 var suspended := false
 var curve := PackedVector2Array()
+var highway_ramp_start_length := 0.0
+var highway_ramp_end_length := 0.0
 var ferry_route_id := -1
 var is_ferry := false        # Feature D: cạnh phà phao vượt sông chở xe tải
 

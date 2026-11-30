@@ -19,6 +19,7 @@ const ITEM_HIGHWAY := 7
 const ITEM_FERRY := 8
 const HIGHWAY_CURVE_HANDLE_RATIO := 0.35
 const HIGHWAY_SAMPLE_STEP_CELLS := 0.25
+const HIGHWAY_APPROACH_LENGTH := 54.0
 
 var _editing_infrastructure := false  # inventory and graph signals are synchronous
 var _traffic_lights := {}
@@ -1098,26 +1099,78 @@ func can_place_highway(start: Vector2i, end: Vector2i) -> bool:
 	return true
 
 
-func get_highway_preview_points(start: Vector2i, end: Vector2i) -> PackedVector2Array:
-	var points := PackedVector2Array()
+func get_highway_preview_geometry(start: Vector2i, end: Vector2i) -> Dictionary:
 	if not can_place_highway(start, end):
-		return points
+		return {}
 	var a := road_position(start)
 	var b := road_position(end)
 	var direction := a.direction_to(b)
-	var handle := a.distance_to(b) * HIGHWAY_CURVE_HANDLE_RATIO
+	var distance := a.distance_to(b)
+	var ramp_length := minf(HIGHWAY_APPROACH_LENGTH, distance * 0.22)
 	var tangent_a := _highway_endpoint_tangent(road_at(start), direction, true)
 	var tangent_b := _highway_endpoint_tangent(road_at(end), -direction, false)
 	var map_size := Vector2(Config.GRID_COLS, Config.GRID_ROWS) * Config.CELL_SIZE
-	var control_a := (a + tangent_a * handle).clamp(Vector2.ZERO, map_size)
-	var control_b := (b + tangent_b * handle).clamp(Vector2.ZERO, map_size)
-	var segments := maxi(4, ceili(a.distance_to(b) * 1.5 / (Config.CELL_SIZE * HIGHWAY_SAMPLE_STEP_CELLS)))
+	var handle := distance * HIGHWAY_CURVE_HANDLE_RATIO
+	tangent_a = _fit_highway_tangent(a, tangent_a, ramp_length + handle, map_size)
+	tangent_b = _fit_highway_tangent(b, tangent_b, ramp_length + handle, map_size)
+	var ramp_a_length := minf(ramp_length, _highway_direction_room(a, tangent_a, map_size))
+	var ramp_b_length := minf(ramp_length, _highway_direction_room(b, tangent_b, map_size))
+	var ramp_a := a + tangent_a * ramp_a_length
+	var ramp_b := b + tangent_b * ramp_b_length
+	var body_distance := ramp_a.distance_to(ramp_b)
+	handle = minf(body_distance * HIGHWAY_CURVE_HANDLE_RATIO,
+			minf(_highway_direction_room(ramp_a, tangent_a, map_size),
+					_highway_direction_room(ramp_b, tangent_b, map_size)))
+	var control_a := ramp_a + tangent_a * handle
+	var control_b := ramp_b + tangent_b * handle
+	var points := PackedVector2Array()
+	_append_highway_point(points, a)
+	_append_highway_point(points, ramp_a)
+	var segments := maxi(4, ceili(body_distance * 1.5 / (Config.CELL_SIZE * HIGHWAY_SAMPLE_STEP_CELLS)))
 	for i in range(segments + 1):
 		var t := float(i) / segments
 		var u := 1.0 - t
-		points.append(a * u * u * u + control_a * 3.0 * u * u * t
-				+ control_b * 3.0 * u * t * t + b * t * t * t)
+		var point := ramp_a * u * u * u + control_a * 3.0 * u * u * t \
+				+ control_b * 3.0 * u * t * t + ramp_b * t * t * t
+		_append_highway_point(points, point)
+	_append_highway_point(points, b)
+	return {points = points, ramp_start_length = ramp_a_length, ramp_end_length = ramp_b_length}
+
+
+func get_highway_preview_points(start: Vector2i, end: Vector2i) -> PackedVector2Array:
+	var geometry := get_highway_preview_geometry(start, end)
+	var points: PackedVector2Array = geometry.get("points", PackedVector2Array())
 	return points
+
+
+func _append_highway_point(points: PackedVector2Array, point: Vector2) -> void:
+	if points.is_empty() or points[-1].distance_to(point) > 0.001:
+		points.append(point)
+
+
+func _fit_highway_tangent(position: Vector2, tangent: Vector2, required_room: float,
+		map_size: Vector2) -> Vector2:
+	if tangent.is_zero_approx():
+		return Vector2.RIGHT
+	tangent = tangent.normalized()
+	var forward_room := _highway_direction_room(position, tangent, map_size)
+	var reverse_room := _highway_direction_room(position, -tangent, map_size)
+	if forward_room + 0.001 < required_room and reverse_room > forward_room:
+		return -tangent
+	return tangent
+
+
+func _highway_direction_room(position: Vector2, direction: Vector2, map_size: Vector2) -> float:
+	var room := INF
+	if direction.x > 0.001:
+		room = minf(room, (map_size.x - position.x) / direction.x)
+	elif direction.x < -0.001:
+		room = minf(room, -position.x / direction.x)
+	if direction.y > 0.001:
+		room = minf(room, (map_size.y - position.y) / direction.y)
+	elif direction.y < -0.001:
+		room = minf(room, -position.y / direction.y)
+	return maxf(room, 0.0)
 
 
 func _highway_endpoint_tangent(node_id: int, desired: Vector2, at_start: bool) -> Vector2:
@@ -1164,7 +1217,8 @@ func place_highway(start: Vector2i, end: Vector2i) -> int:
 
 
 func _commit_highway(start: Vector2i, end: Vector2i) -> int:
-	var points := get_highway_preview_points(start, end)
+	var geometry := get_highway_preview_geometry(start, end)
+	var points: PackedVector2Array = geometry.get("points", PackedVector2Array())
 	if points.is_empty():
 		return -1
 	var edge := Edge.new()
@@ -1174,6 +1228,8 @@ func _commit_highway(start: Vector2i, end: Vector2i) -> int:
 	edge.node_b = road_at(end)
 	edge.is_highway = true
 	edge.curve = points
+	edge.highway_ramp_start_length = geometry.ramp_start_length
+	edge.highway_ramp_end_length = geometry.ramp_end_length
 	for i in range(1, points.size()):
 		edge.length += points[i - 1].distance_to(points[i])
 	_edges[edge.id] = edge
@@ -1197,7 +1253,9 @@ func get_highway_route(route_id: int) -> Dictionary:
 	var edge := get_edge(route_id)
 	return {route_id = route_id, node_a = edge.node_a, node_b = edge.node_b,
 		start = cell_of(_nodes[edge.node_a].pos), end = cell_of(_nodes[edge.node_b].pos),
-		points = edge.curve.duplicate(), length = edge.length}
+		points = edge.curve.duplicate(), length = edge.length,
+		ramp_start_length = edge.highway_ramp_start_length,
+		ramp_end_length = edge.highway_ramp_end_length}
 
 
 func highway_at_position(pos: Vector2) -> int:

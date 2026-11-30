@@ -1801,15 +1801,21 @@ func under_highway(v: Vehicle) -> bool:
 	for route_id in g().get_highway_ids():
 		var route: Dictionary = g().get_highway_route(route_id)
 		var points: PackedVector2Array = route.get("points", PackedVector2Array())
-		if _under_highway_crossing(v.position, a.pos, b.pos, points, cover_radius, Road.HIGHWAY_RAMP_LENGTH):
+		var ramp_start_length: float = route.get("ramp_start_length", Road.HIGHWAY_RAMP_LENGTH)
+		var ramp_end_length: float = route.get("ramp_end_length", Road.HIGHWAY_RAMP_LENGTH)
+		if _under_highway_crossing(v.position, a.pos, b.pos, points, cover_radius,
+				ramp_start_length, ramp_end_length):
 			return true
 	return false
 
 
 static func _under_highway_crossing(position: Vector2, road_start: Vector2, road_end: Vector2,
-		highway_points: PackedVector2Array, cover_radius: float, ramp_clearance: float) -> bool:
+		highway_points: PackedVector2Array, cover_radius: float,
+		ramp_start_clearance: float, ramp_end_clearance: float = -1.0) -> bool:
 	if highway_points.size() < 2 or road_start.is_equal_approx(road_end):
 		return false
+	if ramp_end_clearance < 0.0:
+		ramp_end_clearance = ramp_start_clearance
 	var road_direction := road_start.direction_to(road_end)
 	var total_length := 0.0
 	for i in range(1, highway_points.size()):
@@ -1826,7 +1832,7 @@ static func _under_highway_crossing(position: Vector2, road_start: Vector2, road
 			var crossing: Variant = _segment_intersection_point(road_start, road_end, high_start, high_end)
 			if crossing != null:
 				var from_start := traversed + high_start.distance_to(crossing)
-				if from_start >= ramp_clearance and total_length - from_start >= ramp_clearance \
+				if from_start >= ramp_start_clearance and total_length - from_start >= ramp_end_clearance \
 						and position.distance_to(crossing) <= cover_radius:
 					return true
 		traversed += segment_length

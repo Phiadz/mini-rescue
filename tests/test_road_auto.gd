@@ -124,48 +124,31 @@ func _test_highway_endpoints() -> void:
 	GraphManager.extend_road(a, start + Vector2i(0, 1))
 	var b := GraphManager.extend_road(-1, end)
 	GraphManager.extend_road(b, end + Vector2i(0, -1))
-	var points := GraphManager.get_highway_preview_points(start, end)
+	var geometry := GraphManager.get_highway_preview_geometry(start, end)
+	var points: PackedVector2Array = geometry.get("points", PackedVector2Array())
+	var short_ramp_length := 0.0
 	_check(points.size() >= 2, 'preview highway hợp lệ có các điểm đường cong')
 	if points.size() >= 2:
 		_check(points[0].is_equal_approx(GraphManager.get_map_node(a).pos)
 				and points[-1].is_equal_approx(GraphManager.get_map_node(b).pos),
 				'hai đầu preview highway khớp chính xác với nút đường')
-		var short_route := PackedVector2Array([
-			Vector2.ZERO, Vector2(50.0, 0.0), Vector2(100.0, 0.0)])
-		var short_rendered: PackedVector2Array = EDGE_LAYER_SCRIPT._trim_highway_endpoints(short_route)
-		_check(absf(short_rendered[0].distance_to(short_route[0]) - 4.0) < 0.1
-				and absf(short_rendered[-1].distance_to(short_route[-1]) - 4.0) < 0.1,
-				"highway ngắn lùi ít hơn để mặt cầu sát điểm nối")
-		var long_route := PackedVector2Array([
-			Vector2.ZERO, Vector2(200.0, 0.0), Vector2(400.0, 0.0)])
-		var long_rendered: PackedVector2Array = EDGE_LAYER_SCRIPT._trim_highway_endpoints(long_route)
-		_check(absf(long_rendered[0].distance_to(long_route[0]) - 11.0) < 0.1
-				and absf(long_rendered[-1].distance_to(long_route[-1]) - 11.0) < 0.1,
-				"highway dài giữ khoảng lùi để không lấn quá sâu vào đường")
-		var junction_stroke := PackedVector2Array([
-			Vector2(-20.0, -20.0), Vector2(-10.0, -8.0),
-			Vector2(10.0, -8.0), Vector2(20.0, -20.0)])
-		var nearest := EDGE_LAYER_SCRIPT._closest_highway_merge_point(
-				junction_stroke, Vector2.ZERO)
-		_check(absf(nearest.distance - 8.0) < 0.1 and nearest.segment_index >= 0,
-				"tìm được nét đường cong gần junction dù không chạy qua đúng tâm")
-		var merge_arm: PackedVector2Array = EDGE_LAYER_SCRIPT._highway_merge_arm_at(
-				junction_stroke, nearest.segment_index, nearest.point, 1)
-		var merge_length := 0.0
-		for i in range(1, merge_arm.size()):
-			merge_length += merge_arm[i - 1].distance_to(merge_arm[i])
-		_check(absf(merge_length - 24.5) < 0.1,
-				"đường thường phủ qua mép đầu cầu để tránh lộ khe")
-		var is_water := func(point: Vector2) -> bool:
-			return absf(point.x) <= 5.0
-		var land_runs: Array = EDGE_LAYER_SCRIPT._highway_merge_land_runs(
-				PackedVector2Array([Vector2(-20.0, 0.0), Vector2(20.0, 0.0)]), is_water)
-		var merge_skips_water := land_runs.size() == 2
-		for land_run in land_runs:
-			for point in land_run:
-				merge_skips_water = merge_skips_water and not is_water.call(point)
-		_check(merge_skips_water,
-				"lớp đường nhập highway được ngắt trên cầu sông")
+		short_ramp_length = geometry.ramp_start_length
+		_check(absf(points[1].distance_to(points[0]) - short_ramp_length) < 0.1
+				and absf(points[-1].distance_to(points[-2]) - geometry.ramp_end_length) < 0.1,
+				"ramp hai đầu nằm cố định trên cùng đoạn thẳng nối vào đường")
+		_check(short_ramp_length > 0.0 and short_ramp_length < 54.0,
+				"highway ngắn tự rút ngắn ramp để chừa thân cầu")
+		var endpoint_arms: Array = [
+			{node_id = a, points = PackedVector2Array([Vector2.ZERO, Vector2(10.0, 0.0)]), state = Types.EdgeState.DRY},
+			{node_id = b, points = PackedVector2Array([Vector2.ZERO, Vector2(0.0, 10.0)]), state = Types.EdgeState.DRY}
+		]
+		var selected_arms: Array = EDGE_LAYER_SCRIPT._highway_endpoint_arms(endpoint_arms, a)
+		_check(selected_arms.size() == 1 and selected_arms[0].node_id == a,
+				"điểm nhập highway chỉ vẽ các nhánh gắn đúng node đầu")
+		_check(selected_arms[0].points.size() == 2
+				and selected_arms[0].points[0].is_equal_approx(Vector2.ZERO)
+				and selected_arms[0].points[-1].is_equal_approx(Vector2(10.0, 0.0)),
+				"nhánh cầu sông tại đầu highway được vẽ trọn tới mép ô")
 		_check((points[1] - points[0]).normalized().dot(Vector2.UP) > 0.95
 				and (points[-1] - points[-2]).normalized().dot(Vector2.DOWN) > 0.95,
 				'hai đầu highway tiếp tuyến trơn với đường đang nối')
@@ -178,8 +161,10 @@ func _test_highway_endpoints() -> void:
 	GraphManager.extend_road(a, start + Vector2i(0, 1))
 	b = GraphManager.extend_road(-1, end)
 	GraphManager.extend_road(b, end + Vector2i(0, -1))
-	points = GraphManager.get_highway_preview_points(start, end)
-	_check(_highway_deviation(points) > short_deviation * 2.0,
+	geometry = GraphManager.get_highway_preview_geometry(start, end)
+	points = geometry.points
+	_check(geometry.ramp_start_length > short_ramp_length
+			and _highway_deviation(points) > short_deviation * 2.0,
 			"độ cong mở rộng theo chiều dài, không dùng cùng một độ cong cố định")
 
 	_fresh()
