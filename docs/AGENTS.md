@@ -163,6 +163,8 @@ và test hiện hành. `project.godot` hiện vẫn đặt `config/name` là
 - Khi kiểm tra lưu lượng xe, ùn tắc hoặc các nút trong bảng Debug, hãy đọc
   [`docs/traffic_congestion_debug.md`](docs/traffic_congestion_debug.md) để
   biết cách tạo stress test cùng tuyến và diễn giải số liệu.
+- Xem [`docs/development_progress.md`](docs/development_progress.md) để nắm
+  các cập nhật gần đây về chuyển động xe, đèn giao thông và địa hình 2.5D.
 - Đọc thêm
   [`docs/endless_gameplay_team_assignments.md`](docs/endless_gameplay_team_assignments.md)
   để biết owner đề xuất, ranh giới file/API, thứ tự bàn giao và tiêu chí kiểm tra.

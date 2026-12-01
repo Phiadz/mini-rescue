@@ -30,18 +30,28 @@ func _apply_terrain_palette() -> void:
 			Config.GRID_COLS * PALETTE_SCALE,
 			Config.GRID_ROWS * PALETTE_SCALE,
 			false, Image.FORMAT_RGBA8)
+	var relief := Image.create(
+			Config.GRID_COLS * PALETTE_SCALE,
+			Config.GRID_ROWS * PALETTE_SCALE,
+			false, Image.FORMAT_RGBA8)
 	for y in palette.get_height():
 		var grid_y := (float(y) + 0.5) / PALETTE_SCALE - 0.5
 		for x in palette.get_width():
 			var grid_x := (float(x) + 0.5) / PALETTE_SCALE - 0.5
-			var elevation := _sample_grid(elevations, grid_x, grid_y)
+			var elevation := _sample_smoothed_grid(elevations, grid_x, grid_y)
 			var bank_weight := _smoothstep(0.18, 0.68, _sample_grid(banks, grid_x, grid_y))
 			var color := biome_color(elevation, false).lerp(COLOR_SAND, bank_weight)
 			palette.set_pixel(x, y, color)
+			var height := clampf(elevation / 100.0, 0.0, 1.0)
+			relief.set_pixel(x, y, Color(height, height, height, 1.0))
 	var palette_texture := ImageTexture.create_from_image(palette)
+	var relief_texture := ImageTexture.create_from_image(relief)
 	var shader_material := ShaderMaterial.new()
 	shader_material.shader = TERRAIN_SHADER
 	shader_material.set_shader_parameter("biome_texture", palette_texture)
+	shader_material.set_shader_parameter("height_texture", relief_texture)
+	shader_material.set_shader_parameter("height_texel_size",
+			Vector2(1.0 / relief.get_width(), 1.0 / relief.get_height()))
 	material = shader_material
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 
@@ -82,6 +92,16 @@ static func _sample_grid(values: PackedFloat32Array, x: float, y: float) -> floa
 	var top := lerpf(values[y0 * Config.GRID_COLS + x0], values[y0 * Config.GRID_COLS + x1], tx)
 	var bottom := lerpf(values[y1 * Config.GRID_COLS + x0], values[y1 * Config.GRID_COLS + x1], tx)
 	return lerpf(top, bottom, ty)
+
+
+static func _sample_smoothed_grid(values: PackedFloat32Array, x: float, y: float) -> float:
+	var total := 0.0
+	for dy in range(-1, 2):
+		var weight_y := 2.0 if dy == 0 else 1.0
+		for dx in range(-1, 2):
+			var weight_x := 2.0 if dx == 0 else 1.0
+			total += _sample_grid(values, x + dx, y + dy) * weight_x * weight_y
+	return total / 16.0
 
 
 static func _smoothstep(edge_a: float, edge_b: float, value: float) -> float:

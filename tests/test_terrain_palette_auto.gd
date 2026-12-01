@@ -22,6 +22,13 @@ func _ready() -> void:
 	var sand := TerrainPaletteScript.biome_color(50.0, true)
 	_check(forest.g > forest.r * 1.35 and sand.r > sand.g and mountain.r > mountain.g,
 			"màu rừng, cát và núi có tương phản sắc độ rõ")
+	var elevations := PackedFloat32Array()
+	elevations.resize(Config.GRID_COLS * Config.GRID_ROWS)
+	elevations.fill(50.0)
+	elevations[9 * Config.GRID_COLS + 16] = 100.0
+	var smoothed_peak := TerrainPaletteScript._sample_smoothed_grid(elevations, 16.0, 9.0)
+	_check(smoothed_peak > 50.0 and smoothed_peak < 100.0,
+			"làm mềm cao độ hình ảnh để địa hình thành các vùng liền mạch")
 
 	var ground := Sprite2D.new()
 	ground.texture = GroundTexture
@@ -31,13 +38,19 @@ func _ready() -> void:
 	await get_tree().process_frame
 	var shader_material := ground.material as ShaderMaterial
 	var palette_texture: Texture2D = null
+	var relief_texture: Texture2D = null
 	if shader_material != null:
 		palette_texture = shader_material.get_shader_parameter("biome_texture") as Texture2D
+		relief_texture = shader_material.get_shader_parameter("height_texture") as Texture2D
 	_check(palette_texture != null
 			and palette_texture.get_size() == Vector2(
 					Config.GRID_COLS * TerrainPaletteScript.PALETTE_SCALE,
 					Config.GRID_ROWS * TerrainPaletteScript.PALETTE_SCALE),
 			"bảng màu độ phân giải cao khớp tỉ lệ với lưới bản đồ")
+	_check(relief_texture != null and relief_texture.get_size() == Vector2(
+					Config.GRID_COLS * TerrainPaletteScript.PALETTE_SCALE,
+					Config.GRID_ROWS * TerrainPaletteScript.PALETTE_SCALE),
+			"bản đồ cao độ hình ảnh dùng đúng lưới để tạo bóng địa hình")
 
 	if palette_texture != null:
 		var palette := palette_texture.get_image()

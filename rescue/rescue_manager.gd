@@ -511,6 +511,9 @@ class Vehicle extends Node2D:
 			return {}
 		var incoming := from.pos.direction_to(junction.pos)
 		var outgoing := junction.pos.direction_to(to.pos)
+		if RescueManager.junction_kind(junction_id) == JUNCTION_LIGHT \
+				and not RescueManager.light_green(junction_id, incoming):
+			return {}
 		var direction_dot := incoming.dot(outgoing)
 		if direction_dot > 0.999 or direction_dot < -0.8:
 			return {}
@@ -1575,7 +1578,7 @@ func congestion_factor(v: Vehicle, others: Array = [], brake_ahead := false) -> 
 		if not approaching:
 			continue
 		var du: float = u.position.distance_to(jpos)
-		var inside: bool = du <= JUNCTION_RADIUS
+		var inside: bool = du < JUNCTION_RADIUS - ARRIVE_EPSILON
 		var cross: bool = absf(u.heading.dot(v.heading)) < 0.7
 		match kind:
 			JUNCTION_YIELD:

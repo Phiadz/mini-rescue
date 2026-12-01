@@ -265,6 +265,10 @@ func _test_light() -> void:
 	_test_light_vehicle_crossing(w, x, e, cp)
 	var crossing = _car(22, cp - Vector2(0, 10), n, x)
 	_check(RescueManager.congestion_factor(west, [west, crossing]) == 0.0, 'đèn xanh vẫn nhường xe còn trong ngã tư đi cắt ngang')
+	var waiting_crossing = _car(25, cp - Vector2(0, RescueManager.JUNCTION_RADIUS), n, x)
+	_check(RescueManager.congestion_factor(west, [west, waiting_crossing]) == 1.0,
+			'xe chờ đèn đỏ ở vạch dừng không khóa hướng đang xanh')
+	_test_light_turning(w, x, n, cp)
 	RescueManager._clock -= RescueManager.LIGHT_PHASE
 	var jam := RescueManager.congestion_factor(west, [west])
 	_check(west.settle_jam(jam, RescueManager.JAM_GIVE_UP + 1.0) == 0.0 and west.jammed, 'chờ đèn đỏ quá JAM_GIVE_UP vẫn không vượt')
@@ -297,6 +301,33 @@ func _test_light_vehicle_crossing(from_id: int, junction_id: int, to_id: int, ce
 		vehicle.advance(1.0 / 60.0)
 	_check(vehicle.position.x > center.x and vehicle.path_index >= 1,
 			"xe đi hết nút giao khi trục ngang đang xanh (x %.1f -> %.1f)" % [start_x, vehicle.position.x])
+	RescueManager._vehicles.erase(vehicle.id)
+
+
+func _test_light_turning(from_id: int, junction_id: int, to_id: int, center: Vector2) -> void:
+	while RescueManager.light_green(junction_id, Vector2.RIGHT):
+		RescueManager._clock += 0.1
+	var vehicle = _car(26, GraphManager.get_map_node(from_id).pos, from_id, junction_id)
+	vehicle.path.node_ids.append(to_id)
+	vehicle.path.edge_ids.append(_edge_between(junction_id, to_id))
+	vehicle.current_node = from_id
+	vehicle.dest = to_id
+	RescueManager._vehicles[vehicle.id] = vehicle
+	var incoming: Edge = GraphManager.get_edge(vehicle.path.edge_ids[0])
+	var outgoing: Edge = GraphManager.get_edge(vehicle.path.edge_ids[1])
+	_check(vehicle._road_turn_profile(incoming, junction_id, outgoing).is_empty(),
+			'xe rẽ không được đưa vào trong nút khi đèn đỏ')
+	for _frame in 120:
+		vehicle.advance(1.0 / 60.0)
+	_check(vehicle.path_index == 0
+			and vehicle.position.distance_to(center) >= RescueManager.JUNCTION_RADIUS - 1.0,
+			'xe rẽ dừng ngoài vạch đỏ, không vượt vào giao lộ')
+	while not RescueManager.light_green(junction_id, Vector2.RIGHT):
+		RescueManager._clock += RescueManager.LIGHT_PHASE
+	for _frame in 120:
+		vehicle.advance(1.0 / 60.0)
+	_check(vehicle.path_index >= 1 and vehicle.heading.dot(Vector2.UP) > 0.8,
+			'xe rẽ được đi qua nút sau khi đèn chuyển xanh')
 	RescueManager._vehicles.erase(vehicle.id)
 
 
