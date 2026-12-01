@@ -17,8 +17,15 @@ const BOAT_SPEED := 135.0
 const MOTORBIKE_SPEED := 220.0
 const CAR_SPEED := 160.0
 
+const HIGHWAY_SPEED_FACTOR := 1.5
+# Pixels per second squared, indexed by Types.VehicleType in enum order.
+const ACCELERATION := [95.0, 65.0, 170.0, 120.0]
+const BRAKING := [290.0, 210.0, 380.0, 340.0]
+
 # --- Lũ ---
 const SHALLOW_MAX := 15.0
+const DEEP_FLOOD_REACH := 3  # cardinal cells connected to a water source
+const BOAT_CHANNEL_MIN_DEPTH := SHALLOW_MAX  # marked land corridors open at DEEP
 const FLOOD_TICK := 0.25
 const WARNING_SECONDS := 5.0
 # Lũ lan theo ô: ô có độ cao tới SEA_MAX_ELEVATION là biển, mặt nước biển dâng rồi rút theo WAVES.
@@ -33,14 +40,113 @@ const FLOOD_DRAIN_RATE := 3.0
 const FLOOD_SEEP_RATE := 0.5
 
 # --- Đợt và ván chơi ---
-const WAVE_COUNT := 3
+const WAVE_COUNT := 3  # mốc sống sót mở endless (wave 1..3)
 const WAVE_DURATION := 120.0
 # Mỗi đợt: WAVE_RISE_TIME giây đầu mặt nước dâng tới đỉnh water_peak, thời gian còn lại rút RECEDE_RATIO phần vừa dâng,
-# nên mực nước nền vẫn tăng dần qua các đợt (25 -> rút còn ~14, 55 -> ~37, 90 -> ~66).
+# nên mực nước nền vẫn tăng dần qua các đợt (25 -> 10, 45 -> 24, 65 -> ~40).
 const WAVE_RISE_TIME := 80.0
-const RECEDE_RATIO := 0.45
+const RECEDE_RATIO := 0.6
 const BREAK_DURATION := 15.0
 const MAX_FAILED := 3
+
+# --- Endless & Card Draft ---
+const START_FERRIES := 1
+const CARD_CHOICES_COUNT := 4
+const ENDLESS_WATER_PEAK := 65.0
+const ENDLESS_SOS_INTERVAL_BASE := 3.8
+const ENDLESS_SOS_INTERVAL_STEP := 0.3
+const ENDLESS_SOS_INTERVAL_MIN := 2.0
+const ENDLESS_SOS_MAX_BASE := 10
+const ENDLESS_SOS_MAX_CAP := 16
+const ENDLESS_HOUSE_INTERVAL_BASE := 5.0
+const ENDLESS_HOUSE_INTERVAL_STEP := 0.25
+const ENDLESS_HOUSE_INTERVAL_MIN := 3.0
+const ENDLESS_FOOD_RATIO := 0.55
+const ENDLESS_DEADLINE_FOOD_BASE := 27.0
+const ENDLESS_DEADLINE_FOOD_MIN := 18.0
+const ENDLESS_DEADLINE_MEDICAL_BASE := 21.0
+const ENDLESS_DEADLINE_MEDICAL_MIN := 14.0
+
+const CARD_INFRA_WEIGHT_STEP := 0.15
+const CARD_INFRA_WEIGHT_MAX_MULT := 2.0
+const CARD_AMOUNT_SCALE_MAX := 3
+
+const CARD_CATALOG := [
+	{
+		'id': &'road_supply',
+		'title': '+20 Ô đường',
+		'icon_key': &'road_supply',
+		'base_weight': 20.0,
+		'rewards': [{'reward_id': Types.Reward.MORE_EDGES, 'amount': 20}],
+	},
+	{
+		'id': &'truck_fleet',
+		'title': '+2 Xe tải',
+		'icon_key': &'truck_fleet',
+		'base_weight': 10.0,
+		'rewards': [{'reward_id': Types.Reward.EXTRA_TRUCK, 'amount': 2}],
+	},
+	{
+		'id': &'boat_fleet_ferry',
+		'title': '+2 Ca-nô & +1 Phà',
+		'icon_key': &'boat_fleet_ferry',
+		'base_weight': 10.0,
+		'rewards': [
+			{'reward_id': Types.Reward.EXTRA_BOAT, 'amount': 2},
+			{'reward_id': Types.Reward.FERRY, 'amount': 1},
+		],
+	},
+	{
+		'id': &'junction_kit',
+		'title': 'Bộ nút giao',
+		'icon_key': &'junction_kit',
+		'base_weight': 15.0,
+		'rewards': [
+			{'reward_id': Types.Reward.TRAFFIC_LIGHT, 'amount': 1},
+			{'reward_id': Types.Reward.ROUNDABOUT, 'amount': 1},
+		],
+	},
+	{
+		'id': &'highway_ferry',
+		'title': 'Cao tốc & Phà',
+		'icon_key': &'highway_ferry',
+		'base_weight': 15.0,
+		'rewards': [
+			{'reward_id': Types.Reward.HIGHWAY, 'amount': 1},
+			{'reward_id': Types.Reward.FERRY, 'amount': 1},
+		],
+	},
+	{
+		'id': &'boat_capacity',
+		'title': 'Ca-nô 2 ngăn & Đường',
+		'icon_key': &'boat_capacity',
+		'base_weight': 10.0,
+		'rewards': [
+			{'reward_id': Types.Reward.MORE_EDGES, 'amount': 20},
+			{'reward_id': Types.Reward.UPGRADE_BOAT_CAP, 'amount': 1},
+		],
+	},
+	{
+		'id': &'truck_capacity',
+		'title': 'Xe tải 2 ngăn & Đường',
+		'icon_key': &'truck_capacity',
+		'base_weight': 10.0,
+		'rewards': [
+			{'reward_id': Types.Reward.MORE_EDGES, 'amount': 20},
+			{'reward_id': Types.Reward.UPGRADE_TRUCK_CAP, 'amount': 1},
+		],
+	},
+	{
+		'id': &'road_highway',
+		'title': 'Đường & Cao tốc',
+		'icon_key': &'road_highway',
+		'base_weight': 10.0,
+		'rewards': [
+			{'reward_id': Types.Reward.MORE_EDGES, 'amount': 20},
+			{'reward_id': Types.Reward.HIGHWAY, 'amount': 1},
+		],
+	},
+]
 
 # --- Giao hàng, kho, SOS ---
 const DELIVERY_TIME := 0.5
@@ -77,10 +183,10 @@ const SHOP_PRICE_GROWTH := 1.5  # mỗi lần mua cùng một món trong ván, g
 # --- Hệ số tốc độ: SPEED_FACTOR[loại xe][trạng thái tuyến] ---
 # Loại xe: 0 TRUCK, 1 BOAT, 2 MOTORBIKE, 3 CAR. Trạng thái tuyến: 0 DRY, 1 SHALLOW, 2 DEEP
 const SPEED_FACTOR := {
-	0: [1.0, 0.5, 0.0],
-	1: [0.0, 0.5, 1.0],  # ca-nô không lên đất khô; chạy trên sông (cạnh boat_only, luôn DEEP), đường ngập sâu, đường ngập nhẹ thì chậm
-	2: [1.0, 0.4, 0.0],  # xe máy: lội chậm qua ngập nông, không đi ngập sâu
-	3: [1.0, 0.0, 0.0],  # ô tô con: chỉ đi đường khô
+	Types.VehicleType.TRUCK: [1.0, 0.5, 0.0],
+	Types.VehicleType.BOAT: [0.0, 0.5, 1.0],  # ca-nô không lên đất khô; chạy trên sông (cạnh boat_only, luôn DEEP), đường ngập sâu, đường ngập nhẹ thì chậm
+	Types.VehicleType.MOTORBIKE: [1.0, 0.4, 0.0],  # xe máy: lội chậm qua ngập nông, không đi ngập sâu
+	Types.VehicleType.CAR: [1.0, 0.0, 0.0],  # ô tô con: chỉ đi đường khô
 }
 
 # --- Các đợt lũ (chỉ số 0, 1, 2) ---
@@ -89,8 +195,8 @@ const SPEED_FACTOR := {
 # house_interval: bản đồ có cổng thì cứ chừng ấy giây lại mọc thêm một nhà quanh một khu đã mở.
 const WAVES := [
 	{water_peak = 25.0, sos_interval = 7.0, sos_max = 6, sos_units = 1, house_interval = 9.0, food_ratio = 0.70, deadline_food = 40.0, deadline_medical = 30.0},
-	{water_peak = 55.0, sos_interval = 5.0, sos_max = 8, sos_units = 1, house_interval = 7.0, food_ratio = 0.60, deadline_food = 35.0, deadline_medical = 27.0},
-	{water_peak = 90.0, sos_interval = 3.8, sos_max = 10, sos_units = 1, house_interval = 5.0, food_ratio = 0.55, deadline_food = 27.0, deadline_medical = 21.0},
+	{water_peak = 45.0, sos_interval = 5.0, sos_max = 8, sos_units = 1, house_interval = 7.0, food_ratio = 0.60, deadline_food = 35.0, deadline_medical = 27.0},
+	{water_peak = 65.0, sos_interval = 3.8, sos_max = 10, sos_units = 1, house_interval = 5.0, food_ratio = 0.55, deadline_food = 27.0, deadline_medical = 21.0},
 ]
 
 # Nhà mọc dần: mỗi khu (điểm có tên) có tối đa HOUSE_MAX_PER_DISTRICT nhà, cách khu tối đa HOUSE_RADIUS ô.
@@ -107,3 +213,28 @@ func base_speed(vehicle_type: int) -> float:
 		Types.VehicleType.MOTORBIKE: return MOTORBIKE_SPEED
 		Types.VehicleType.CAR: return CAR_SPEED
 	return TRUCK_SPEED
+
+
+# Tier áp lực cho wave endless (wave_number >= 4) và draft (draft trước wave 1..4 dùng tier 1).
+func get_pressure_tier(wave_number: int) -> int:
+	if wave_number < 4:
+		return 1
+	return floori(float(wave_number - 4) / 2.0) + 1
+
+
+# Cấu hình đợt theo chỉ số 1-based: wave 1..3 giữ nguyên WAVES; wave >= 4 sinh theo pressure_tier.
+func get_wave_profile(wave_number: int) -> Dictionary:
+	var n := maxi(wave_number, 1)
+	if n <= WAVES.size():
+		return WAVES[n - 1].duplicate()
+	var t := get_pressure_tier(n)
+	return {
+		'water_peak': ENDLESS_WATER_PEAK,
+		'sos_interval': maxf(ENDLESS_SOS_INTERVAL_MIN, ENDLESS_SOS_INTERVAL_BASE - ENDLESS_SOS_INTERVAL_STEP * float(t)),
+		'sos_max': mini(ENDLESS_SOS_MAX_CAP, ENDLESS_SOS_MAX_BASE + t),
+		'sos_units': 1,
+		'house_interval': maxf(ENDLESS_HOUSE_INTERVAL_MIN, ENDLESS_HOUSE_INTERVAL_BASE - ENDLESS_HOUSE_INTERVAL_STEP * float(t)),
+		'food_ratio': ENDLESS_FOOD_RATIO,
+		'deadline_food': maxf(ENDLESS_DEADLINE_FOOD_MIN, ENDLESS_DEADLINE_FOOD_BASE - float(t)),
+		'deadline_medical': maxf(ENDLESS_DEADLINE_MEDICAL_MIN, ENDLESS_DEADLINE_MEDICAL_BASE - float(t)),
+	}

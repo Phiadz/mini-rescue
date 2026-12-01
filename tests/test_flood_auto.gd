@@ -167,6 +167,14 @@ func _test_schedule() -> void:
 			and absf(FloodManager.level_at(Config.WAVE_DURATION) - low2) < 0.001 and low2 > low,
 			'đợt 2 dâng từ %.2f lên %.0f rồi rút còn %.2f: mực nước nền tăng dần' % [low, peak2, low2])
 	FloodManager.stop_rising()
+	FloodManager.water_level = low2
+	FloodManager.start_wave(2)
+	var peak3: float = Config.WAVES[2].water_peak
+	var low3: float = peak3 - Config.RECEDE_RATIO * (peak3 - low2)
+	_check(peak3 > peak2 and peak3 <= 70.0, 'đợt 3 vẫn tăng áp lực nhưng đỉnh thấp hơn mức ngập gần toàn bản đồ')
+	_check(low3 < 42.0 and Config.ENDLESS_WATER_PEAK <= peak3,
+			'nước rút đủ sâu và endless không lập tức quay về đỉnh 90')
+	FloodManager.stop_rising()
 
 
 func _test_recede() -> void:

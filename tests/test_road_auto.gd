@@ -2,9 +2,12 @@ extends Node
 # Test tự động cho đường theo ô: ô đường, đoạn, hạn mức, lũ theo đoạn, xe hai làn.
 # Chạy headless (từ thư mục project):
 #   Godot_v4.7.2-stable_win64_console.exe --headless --fixed-fps 60 --path . res://tests/test_road_auto.tscn
+# Chỉ test hình học highway: thêm "-- highway_only" vào cuối lệnh.
+# Chỉ test cua ôm: thêm "-- turn_only" vào cuối lệnh.
 # Thoát với mã 0 nếu mọi kiểm tra đạt, 1 nếu có kiểm tra trượt.
 
 const FIXTURE_MAP := 'res://data/map_01.json'  # bản đồ cố định cho test
+const EDGE_LAYER_SCRIPT = preload('res://graph/edge_layer.gd')
 const HUB := 0        # Kho Bắc, ô (5, 3)
 const MARKET := 3     # Khu Chợ Cũ, ô (10, 5)
 const CHAIN: Array[Vector2i] = [Vector2i(6, 3), Vector2i(7, 4), Vector2i(8, 4), Vector2i(9, 5)]
@@ -29,7 +32,20 @@ func _ready() -> void:
 
 
 func _run() -> void:
+	if OS.get_cmdline_user_args().has("turn_only"):
+		_test_vehicle_turn()
+		print('\nKết quả: %d đạt, %d trượt' % [_passed, _failed])
+		get_tree().quit(1 if _failed > 0 else 0)
+		return
+	if OS.get_cmdline_user_args().has("highway_only"):
+		_test_highway_endpoints()
+		_test_highway_occlusion()
+		print('\nKết quả: %d đạt, %d trượt' % [_passed, _failed])
+		get_tree().quit(1 if _failed > 0 else 0)
+		return
 	_test_cells()
+	_test_highway_endpoints()
+	_test_highway_occlusion()
 	_test_budget()
 	_test_segments()
 	_test_remove()
@@ -103,6 +119,230 @@ func _test_budget() -> void:
 			'game_started đặt lại hạn mức')
 	_check(GraphManager.get_map_node(id) == null and GraphManager.get_edge_ids().is_empty(),
 			'game_started xóa hết ô đường và cạnh')
+
+
+func _test_highway_endpoints() -> void:
+	print('\n== Điểm nối highway')
+	_fresh()
+	var start := Vector2i(4, 11)
+	var end := Vector2i(10, 11)
+	var a := GraphManager.extend_road(-1, start)
+	GraphManager.extend_road(a, start + Vector2i(0, 1))
+	var b := GraphManager.extend_road(-1, end)
+	GraphManager.extend_road(b, end + Vector2i(0, -1))
+	var geometry := GraphManager.get_highway_preview_geometry(start, end)
+	var points: PackedVector2Array = geometry.get("points", PackedVector2Array())
+	var short_ramp_length := 0.0
+	_check(points.size() >= 2, 'preview highway hợp lệ có các điểm đường cong')
+	if points.size() >= 2:
+		_check(points[0].is_equal_approx(GraphManager.get_map_node(a).pos)
+				and points[-1].is_equal_approx(GraphManager.get_map_node(b).pos),
+				'hai đầu preview highway khớp chính xác với nút đường')
+		short_ramp_length = geometry.ramp_start_length
+		_check(absf(points[1].distance_to(points[0]) - short_ramp_length) < 0.1
+				and absf(points[-1].distance_to(points[-2]) - geometry.ramp_end_length) < 0.1,
+				"ramp hai đầu nằm cố định trên cùng đoạn thẳng nối vào đường")
+		_check(short_ramp_length > 0.0 and short_ramp_length < 54.0,
+				"highway ngắn tự rút ngắn ramp để chừa thân cầu")
+		var endpoint_arms: Array = [
+			{node_id = a, points = PackedVector2Array([Vector2.ZERO, Vector2(10.0, 0.0)]), state = Types.EdgeState.DRY},
+			{node_id = b, points = PackedVector2Array([Vector2.ZERO, Vector2(0.0, 10.0)]), state = Types.EdgeState.DRY}
+		]
+		var selected_arms: Array = EDGE_LAYER_SCRIPT._highway_endpoint_arms(endpoint_arms, a)
+		_check(selected_arms.size() == 1 and selected_arms[0].node_id == a,
+				"điểm nhập highway chỉ vẽ các nhánh gắn đúng node đầu")
+		_check(selected_arms[0].points.size() == 2
+				and selected_arms[0].points[0].is_equal_approx(Vector2.ZERO)
+				and selected_arms[0].points[-1].is_equal_approx(Vector2(10.0, 0.0)),
+				"nhánh cầu sông tại đầu highway được vẽ trọn tới mép ô")
+		_check((points[1] - points[0]).normalized().dot(Vector2.UP) > 0.95
+				and (points[-1] - points[-2]).normalized().dot(Vector2.DOWN) > 0.95,
+				'hai đầu highway tiếp tuyến trơn với đường đang nối')
+	var short_deviation := _highway_deviation(points)
+
+	_fresh()
+	start = Vector2i(4, 11)
+	end = Vector2i(26, 11)
+	a = GraphManager.extend_road(-1, start)
+	GraphManager.extend_road(a, start + Vector2i(0, 1))
+	b = GraphManager.extend_road(-1, end)
+	GraphManager.extend_road(b, end + Vector2i(0, -1))
+	geometry = GraphManager.get_highway_preview_geometry(start, end)
+	points = geometry.points
+	_check(geometry.ramp_start_length > short_ramp_length
+			and _highway_deviation(points) > short_deviation * 2.0,
+			"độ cong mở rộng theo chiều dài, không dùng cùng một độ cong cố định")
+
+	_fresh()
+	start = Vector2i(0, 8)
+	end = Vector2i(5, 8)
+	a = GraphManager.extend_road(-1, start)
+	GraphManager.extend_road(a, start + Vector2i(1, 0))
+	b = GraphManager.extend_road(-1, end)
+	GraphManager.extend_road(b, end + Vector2i(0, -1))
+	points = GraphManager.get_highway_preview_points(start, end)
+	var map_size := Vector2(Config.GRID_COLS, Config.GRID_ROWS) * Config.CELL_SIZE
+	var in_bounds := not points.is_empty()
+	for point in points:
+		in_bounds = in_bounds and point.x >= 0.0 and point.y >= 0.0 \
+				and point.x <= map_size.x and point.y <= map_size.y
+	_check(in_bounds, 'curve highway gần mép bản đồ không đi ra ngoài map')
+
+	_fresh()
+	start = Vector2i(4, 11)
+	end = Vector2i(10, 11)
+	a = GraphManager.extend_road(-1, start)
+	GraphManager.extend_road(a, start + Vector2i(-1, 0))
+	GraphManager.extend_road(a, start + Vector2i(1, 0))
+	b = GraphManager.extend_road(-1, end)
+	GraphManager.extend_road(b, end + Vector2i(-1, 0))
+	GraphManager.extend_road(b, end + Vector2i(1, 0))
+	points = GraphManager.get_highway_preview_points(start, end)
+	if points.size() >= 2:
+		var start_tangent := (points[1] - points[0]).normalized()
+		var end_tangent := (points[-1] - points[-2]).normalized()
+		_check(absf(start_tangent.dot(Vector2.RIGHT)) < 0.1
+				and absf(end_tangent.dot(Vector2.RIGHT)) < 0.1,
+				"ramp highway nhập từ bên hông, không chạy thẳng theo đường thông suốt")
+	else:
+		_check(false, 'ramp highway hợp lệ trên đường thông suốt')
+
+
+func _test_highway_occlusion() -> void:
+	print('\n== Xe đi dưới highway')
+	var road_start := Vector2(0.0, 0.0)
+	var road_end := Vector2(100.0, 0.0)
+	var crossing := PackedVector2Array([Vector2(50.0, -100.0), Vector2(50.0, 100.0)])
+	_check(RescueManager._under_highway_crossing(Vector2(50.0, 5.0), road_start, road_end,
+			crossing, 24.0, 54.0), 'xe trong vùng giao cắt được hạ xuống dưới highway')
+	_check(not RescueManager._under_highway_crossing(Vector2(50.0, 26.0), road_start, road_end,
+			crossing, 24.0, 54.0), 'xe hiện lại sau khi ra khỏi vùng cầu')
+	var parallel := PackedVector2Array([Vector2(0.0, -10.0), Vector2(100.0, -10.0)])
+	_check(not RescueManager._under_highway_crossing(Vector2(50.0, -10.0), road_start, road_end,
+			parallel, 24.0, 54.0), 'đường chạy song song không bị coi là chui dưới cầu')
+	var ramp := PackedVector2Array([Vector2(50.0, 0.0), Vector2(50.0, 100.0)])
+	_check(not RescueManager._under_highway_crossing(Vector2(50.0, 0.0), road_start, road_end,
+			ramp, 24.0, 54.0), 'đoạn dốc nối highway không che nhầm xe')
+
+	_fresh()
+	var start := Vector2i(4, 11)
+	var end := Vector2i(24, 11)
+	var start_id := GraphManager.extend_road(-1, start)
+	var end_id := GraphManager.extend_road(-1, end)
+	GraphManager.extend_road(start_id, start + Vector2i(-1, 0))
+	GraphManager.extend_road(end_id, end + Vector2i(-1, 0))
+	var highway_id: int = GraphManager._commit_highway(start, end)
+	var route := GraphManager.get_highway_route(highway_id)
+	var highway_points: PackedVector2Array = route.get("points", PackedVector2Array())
+	_check(highway_id >= 0 and highway_points.size() >= 3, 'tạo được tuyến highway dùng để kiểm tra ca-nô')
+	if highway_points.size() >= 3:
+		var middle := highway_points.size() / 2
+		var boat_crossing := highway_points[middle]
+		var normal := highway_points[middle - 1].direction_to(highway_points[middle + 1]).orthogonal()
+		var water_a := MapNode.new()
+		water_a.id = GraphManager.WATER_VIA_BASE + 100
+		water_a.kind = Types.NodeKind.WATER
+		water_a.pos = boat_crossing - normal * 45.0
+		var water_b := MapNode.new()
+		water_b.id = GraphManager.WATER_VIA_BASE + 101
+		water_b.kind = Types.NodeKind.WATER
+		water_b.pos = boat_crossing + normal * 45.0
+		GraphManager._water[water_a.id] = water_a
+		GraphManager._water[water_b.id] = water_b
+		var boat_edge_id: int = GraphManager._add_boat_edge(water_a.id, water_b.id, [], false, false)
+		var boat := RescueManager.Vehicle.new()
+		boat.type = Types.VehicleType.BOAT
+		boat.state_id = Types.VehicleState.EN_ROUTE
+		boat.position = boat_crossing
+		boat.heading = water_a.pos.direction_to(water_b.pos)
+		boat.current_node = water_a.id
+		boat.path = PathResult.new()
+		boat.path.found = true
+		boat.path.node_ids.append_array([water_a.id, water_b.id])
+		boat.path.edge_ids.append(boat_edge_id)
+		_check(RescueManager.under_highway(boat), 'ca-nô trên cạnh boat_only được nhận diện khi cắt qua thân highway')
+		boat._update_occlusion_z()
+		_check(boat.z_index == RescueManager.HIGHWAY_UNDER_Z
+				and boat.z_index + 2 < 1,
+				'ca-nô được vẽ dưới highway (VehicleLayer z=2, highway z=1)')
+		boat.free()
+
+
+func _highway_deviation(points: PackedVector2Array) -> float:
+	if points.is_empty():
+		return 0.0
+	var axis := points[0].direction_to(points[-1])
+	var normal := axis.orthogonal()
+	var midpoint := (points[0] + points[-1]) * 0.5
+	var deviation := 0.0
+	for point in points:
+		deviation = maxf(deviation, absf((point - midpoint).dot(normal)))
+	return deviation
+
+
+func _test_vehicle_turn() -> void:
+	print('\n== Xe ôm cua ở nút giao')
+	_fresh()
+	var center := Vector2i(20, 8)
+	var from_id := GraphManager.extend_road(-1, center + Vector2i(-1, 0))
+	var junction_id := GraphManager.extend_road(from_id, center)
+	var north_id := GraphManager.extend_road(junction_id, center + Vector2i(0, -1))
+	var goal_id := GraphManager.extend_road(north_id, center + Vector2i(0, -2))
+	GraphManager.extend_road(junction_id, center + Vector2i(1, 0))
+	GraphManager.extend_road(junction_id, center + Vector2i(0, 1))
+	if from_id < 0 or junction_id < 0 or north_id < 0 or goal_id < 0:
+		_check(false, 'tạo được đường thử góc 90 độ')
+		return
+	var path := GraphManager.find_path(from_id, goal_id, Types.VehicleType.TRUCK)
+	_check(path.found and path.node_ids.size() == 4 and RescueManager.junction_kind(junction_id) == RescueManager.JUNCTION_YIELD,
+			'lộ trình đi qua nút giao bốn nhánh')
+	if not path.found or path.node_ids.size() != 4:
+		return
+	var truck := RescueManager.Vehicle.new()
+	truck.type = Types.VehicleType.TRUCK
+	truck.state_id = Types.VehicleState.EN_ROUTE
+	truck.current_node = from_id
+	truck.position = GraphManager.get_map_node(from_id).pos
+	truck.heading = Vector2.RIGHT
+	truck.current_speed = Config.base_speed(truck.type)
+	truck.path = path
+	var incoming: Edge = GraphManager.get_edge(path.edge_ids[0])
+	var outgoing: Edge = GraphManager.get_edge(path.edge_ids[1])
+	var turn_profile: Dictionary = truck._road_turn_profile(incoming, junction_id, outgoing)
+	_check(not turn_profile.is_empty()
+			and float(turn_profile.speed_limit) < Config.base_speed(truck.type)
+			and float(turn_profile.speed_limit) > Config.base_speed(truck.type) * 0.8,
+			"cua 90 độ đặt giới hạn tốc độ vừa phải theo độ cong")
+	var max_heading_step := 0.0
+	var completed_turn := false
+	var entry_speed := -1.0
+	var min_turn_speed := INF
+	var max_deceleration := 0.0
+	for _frame in 360:
+		var previous_heading := truck.heading
+		var previous_speed := truck.current_speed
+		truck.advance(1.0 / 60.0)
+		max_deceleration = maxf(max_deceleration, previous_speed - truck.current_speed)
+		if truck.path_index >= 1:
+			max_heading_step = maxf(max_heading_step,
+					absf(wrapf(truck.heading.angle() - previous_heading.angle(), -PI, PI)))
+			if truck._turning:
+				if entry_speed < 0.0:
+					entry_speed = truck.current_speed
+				min_turn_speed = minf(min_turn_speed, truck.current_speed)
+			if truck.waypoints.is_empty():
+				completed_turn = true
+				break
+	_check(completed_turn and truck.current_node == junction_id and truck.path_index == 1,
+			'xe hoàn tất cua bằng các điểm trung gian mà không bỏ route tại nút')
+	_check(completed_turn and truck.heading.dot(Vector2.UP) > 0.95 and max_heading_step < deg_to_rad(30.0),
+			'hướng xe đổi dần qua góc 90 độ, không bẻ gấp')
+	_check(entry_speed > Config.base_speed(truck.type) * 0.8
+			and min_turn_speed > Config.base_speed(truck.type) * 0.8,
+			'xe giữ tốc độ hợp lý xuyên suốt cua, không tụt xuống tốc độ maneuver')
+	_check(max_deceleration <= Config.BRAKING[truck.type] / 60.0 + 0.1,
+			'gia tốc phanh tuân theo giới hạn, không giảm tốc đột ngột')
+	truck.free()
 
 
 func _test_segments() -> void:
