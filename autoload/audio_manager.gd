@@ -125,9 +125,12 @@ func play_sfx_with_pitch(name: StringName, base_pitch: float = 1.0, volume_offse
 	elif name == &"ui_click":
 		final_pitch *= randf_range(0.98, 1.02)
 	elif name == &"sos_new":
-		# File MP3 mới (chuông ấm): giảm -7 dB, nhẹ biến thiên pitch để không đơn điệu
-		player.volume_db -= 7.0
+		# File MP3 mới (chuông ấm): giảm -7 dB rồi giảm tiếp 1/2 biên độ (~ -6 dB), nhẹ biến thiên pitch
+		player.volume_db += -7.0 + linear_to_db(0.5)
 		final_pitch *= randf_range(0.97, 1.03)
+	elif name == &"sos_rescued":
+		# Giảm âm lượng hoàn tất SOS xuống còn một nửa (~ -6 dB)
+		player.volume_db += linear_to_db(0.5)
 
 	player.pitch_scale = clampf(final_pitch, 0.5, 3.0)
 	add_child(player)

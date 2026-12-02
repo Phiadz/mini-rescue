@@ -22,6 +22,8 @@ const REWARD_TRAFFIC_LIGHT := 5
 const REWARD_ROUNDABOUT := 6
 const REWARD_HIGHWAY := 7
 const REWARD_FERRY := 8
+const REWARD_STOCK_FOOD := 9
+const REWARD_STOCK_MEDICAL := 10
 
 const REWARD_META := {
 	REWARD_MORE_EDGES: {"label": "Ô đường", "accent": Color("#f3c86b"), "icon": &"road"},
@@ -33,11 +35,14 @@ const REWARD_META := {
 	REWARD_ROUNDABOUT: {"label": "Vòng xoay", "accent": Color("#5ee3b0"), "icon": &"roundabout"},
 	REWARD_HIGHWAY: {"label": "Đường cao tốc", "accent": Color("#7cb8ff"), "icon": &"highway"},
 	REWARD_FERRY: {"label": "Phà vượt sông", "accent": Color("#4fd3ec"), "icon": &"ferry"},
+	REWARD_STOCK_FOOD: {"label": "Kho lương thực", "accent": Color("#ffbe42"), "icon": &"stock_food"},
+	REWARD_STOCK_MEDICAL: {"label": "Kho y tế", "accent": Color("#ff7b8a"), "icon": &"stock_medical"},
 }
 
 # Bảng icon_key khớp chính xác catalog mục 7 của tài liệu giao việc.
 const TEMPLATE_STYLE := {
 	&"road_supply": {"icon": &"road", "accent": Color("#f3c86b")},
+	&"supply_crate": {"icon": &"supply_crate", "accent": Color("#ffbe42")},
 	&"truck_fleet": {"icon": &"truck", "accent": Color("#ffd23f")},
 	&"boat_fleet_ferry": {"icon": &"boat_ferry", "accent": Color("#4fd3ec")},
 	&"junction_kit": {"icon": &"junction", "accent": Color("#5ee3b0")},
@@ -84,6 +89,8 @@ var _syncing_visibility := false
 # Hook tuỳ chọn cho test tự động; mặc định gọi trực tiếp GameManager theo hợp đồng C.
 var _get_offers_fn: Callable = Callable()
 var _choose_card_fn: Callable = Callable()
+var _reroll_card_fn: Callable = Callable()
+var _rerolls_left: Array[int] = []
 
 
 # Biểu tượng vector tối giản đồng bộ nhận diện Floodline (không phụ thuộc file .ctex chưa import).
@@ -134,6 +141,22 @@ class CardEmblem extends Control:
 			&"road_highway":
 				_draw_highway(c + Vector2(0.0, -r * 0.26), r * 0.68, col, hi)
 				_draw_single_road_strip(c + Vector2(0.0, r * 0.48), r * 0.78, Color("#f3c86b") if not dimmed else col, hi)
+			&"stock_food":
+				_draw_crate(c, r, col, hi, false)
+			&"stock_medical":
+				_draw_crate(c, r, col, hi, true)
+			&"supply_crate":
+				_draw_crate(c + Vector2(-r * 0.34, r * 0.08), r * 0.64, col, hi, false)
+				_draw_crate(c + Vector2(r * 0.36, -r * 0.08), r * 0.64, Color("#ff7b8a") if not dimmed else col, hi, true)
+			&"reroll":
+				var lw := maxf(2.0, s * 0.12)
+				draw_arc(c, r * 0.72, -PI * 0.72, PI * 0.85, 24, col, lw, true)
+				var tip := c + Vector2(-r * 0.48, -r * 0.60)
+				draw_colored_polygon(PackedVector2Array([
+					tip,
+					tip + Vector2(r * 0.46, -r * 0.08),
+					tip + Vector2(r * 0.14, r * 0.42),
+				]), col)
 			&"error":
 				draw_arc(c, r * 0.82, 0.0, TAU, 32, COLOR_ERROR, maxf(2.0, s * 0.06), true)
 				var d := r * 0.38
@@ -240,6 +263,20 @@ class CardEmblem extends Control:
 		draw_line(c + Vector2(r * 0.46, -r * 0.34), c + Vector2(0.0, -r * 0.02), col, lw * 0.85, true)
 		draw_line(c + Vector2(-r * 0.74, r * 0.46), c + Vector2(r * 0.74, r * 0.46), Color(col, 0.8), lw, true)
 
+	func _draw_crate(c: Vector2, r: float, col: Color, hi: Color, medical: bool) -> void:
+		var box := Rect2(c - Vector2(r * 0.72, r * 0.62), Vector2(r * 1.44, r * 1.24))
+		draw_rect(box, Color("#0c1520"))
+		draw_rect(box, col, false, maxf(1.8, r * 0.14))
+		if medical:
+			var arm := r * 0.42
+			var th := maxf(2.2, r * 0.22)
+			draw_line(c + Vector2(-arm, 0.0), c + Vector2(arm, 0.0), hi, th, true)
+			draw_line(c + Vector2(0.0, -arm), c + Vector2(0.0, arm), hi, th, true)
+		else:
+			var lw := maxf(1.6, r * 0.14)
+			draw_line(c + Vector2(-r * 0.68, -r * 0.16), c + Vector2(r * 0.68, -r * 0.16), col, lw, true)
+			draw_line(c + Vector2(-r * 0.42, r * 0.24), c + Vector2(r * 0.42, r * 0.24), hi, lw * 1.15, true)
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -274,6 +311,8 @@ func _build_shell() -> void:
 	_root_vbox = VBoxContainer.new()
 	_root_vbox.name = "DraftRoot"
 	_root_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	_root_vbox.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_root_vbox.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_root_vbox.add_theme_constant_override("separation", 24)
 	_root_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	center.add_child(_root_vbox)
@@ -377,6 +416,7 @@ func set_offers(offers: Array) -> bool:
 	_selected_card_id = &""
 	_error_message = ""
 	_last_errors = PackedStringArray()
+	_sync_rerolls_from_backend(_offers.size())
 	_clear_cards()
 
 	var errors: PackedStringArray = PackedStringArray()
@@ -698,7 +738,47 @@ func _create_card_node(data: Dictionary) -> void:
 	else:
 		_style_cta(cta_pill, cta_label, "CHỌN", Color(accent.r, accent.g, accent.b, 0.16), Color(accent, 0.55), COLOR_INK)
 
+	var entry_idx := _card_entries.size()
+	var rerolls := _rerolls_left[entry_idx] if entry_idx < _rerolls_left.size() else Config.REROLLS_PER_CARD
+	var col_box := VBoxContainer.new()
+	col_box.name = "CardCol_%d" % entry_idx
+	col_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	col_box.add_theme_constant_override("separation", 10)
+	col_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_cards_grid.add_child(col_box)
+
+	var reroll_center := CenterContainer.new()
+	reroll_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var reroll_btn := Button.new()
+	reroll_btn.name = "Reroll_%d" % entry_idx
+	reroll_btn.focus_mode = Control.FOCUS_NONE
+	reroll_btn.custom_minimum_size = Vector2(92, 34)
+	reroll_btn.tooltip_text = "Đổi lại thẻ này (còn %d lượt)" % rerolls
+	reroll_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var reroll_hbox := HBoxContainer.new()
+	reroll_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	reroll_hbox.add_theme_constant_override("separation", 6)
+	reroll_hbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	reroll_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	reroll_btn.add_child(reroll_hbox)
+	var reroll_icon := CardEmblem.new()
+	reroll_icon.icon_type = &"reroll"
+	reroll_icon.accent = COLOR_GOLD
+	reroll_icon.custom_minimum_size = Vector2(18, 18)
+	reroll_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	reroll_hbox.add_child(reroll_icon)
+	var reroll_lbl := Label.new()
+	reroll_lbl.add_theme_font_override("font", FONT_BOLD)
+	reroll_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	reroll_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	reroll_hbox.add_child(reroll_lbl)
+	reroll_center.add_child(reroll_btn)
+
+	col_box.add_child(card_slot)
+	col_box.add_child(reroll_center)
+
 	var entry := {
+		"col": col_box,
 		"slot": card_slot,
 		"button": card,
 		"pad": pad,
@@ -715,17 +795,20 @@ func _create_card_node(data: Dictionary) -> void:
 		"accent": accent,
 		"cta_pill": cta_pill,
 		"cta_label": cta_label,
+		"reroll_btn": reroll_btn,
+		"reroll_icon": reroll_icon,
+		"reroll_lbl": reroll_lbl,
 		"hover_tween": null,
 	}
-	var entry_idx := _card_entries.size()
+	_style_reroll_button(entry, rerolls)
 	_card_entries.append(entry)
 
+	reroll_btn.pressed.connect(_on_reroll_pressed.bind(entry_idx))
 	card.pressed.connect(_on_card_pressed.bind(entry_idx))
 	card.mouse_entered.connect(_on_card_mouse_entered.bind(entry_idx))
 	card.mouse_exited.connect(_on_card_mouse_exited.bind(entry_idx))
 	card.focus_entered.connect(_on_card_hover.bind(entry_idx, true))
 	card.focus_exited.connect(_on_card_hover.bind(entry_idx, false))
-	_cards_grid.add_child(card_slot)
 
 
 func _build_reward_row(item: Dictionary, card_disabled: bool) -> Dictionary:
@@ -751,7 +834,8 @@ func _build_reward_row(item: Dictionary, card_disabled: bool) -> Dictionary:
 	var name_lbl := Label.new()
 	name_lbl.text = String(meta.label)
 	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	name_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	name_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	name_lbl.add_theme_color_override("font_color", COLOR_INK if not (card_disabled or item_maxed) else COLOR_MUTED)
 	name_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -901,6 +985,139 @@ func _submit_choice_to_backend(card_id: StringName) -> bool:
 	return false
 
 
+func _sync_rerolls_from_backend(count: int) -> void:
+	_rerolls_left.clear()
+	if GameManager.has_method("get_rerolls_left"):
+		var backend: Array[int] = GameManager.get_rerolls_left()
+		if backend.size() == count:
+			_rerolls_left = backend
+			return
+	for _i in count:
+		_rerolls_left.append(Config.REROLLS_PER_CARD)
+
+
+func _style_reroll_button(entry: Dictionary, rerolls: int) -> void:
+	var btn: Button = entry.reroll_btn
+	var icon: CardEmblem = entry.reroll_icon
+	var lbl: Label = entry.reroll_lbl
+	var enabled := rerolls > 0 and bool(entry.valid) and not is_locked()
+	btn.disabled = not enabled
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if enabled else Control.CURSOR_ARROW
+	btn.tooltip_text = ("Đổi lại thẻ này (còn %d lượt)" % rerolls) if rerolls > 0 else "Đã hết lượt đổi thẻ này"
+	lbl.text = "%d" % maxi(0, rerolls)
+	icon.dimmed = not enabled
+	icon.accent = COLOR_GOLD if enabled else COLOR_MUTED
+	icon.queue_redraw()
+	lbl.add_theme_color_override("font_color", COLOR_GOLD if enabled else COLOR_MUTED)
+	var normal := Style.rounded(COLOR_CARD_BG if enabled else COLOR_CARD_DISABLED, Color("#c89b3c") if enabled else COLOR_CARD_DISABLED_BORDER, 10, 2)
+	normal.shadow_size = 0
+	var hover := Style.rounded(COLOR_CARD_HOVER, COLOR_GOLD, 10, 2)
+	hover.shadow_size = 0
+	var pressed := Style.rounded(COLOR_CARD_PRESSED, COLOR_GOLD, 10, 2)
+	pressed.shadow_size = 0
+	btn.add_theme_stylebox_override("normal", normal)
+	btn.add_theme_stylebox_override("hover", hover)
+	btn.add_theme_stylebox_override("pressed", pressed)
+	btn.add_theme_stylebox_override("disabled", normal)
+
+
+func _on_reroll_pressed(entry_idx: int) -> void:
+	if is_locked() or entry_idx < 0 or entry_idx >= _card_entries.size():
+		return
+	var result := {}
+	if _reroll_card_fn.is_valid():
+		result = _reroll_card_fn.call(entry_idx)
+	elif GameManager.has_method("reroll_card"):
+		result = GameManager.reroll_card(entry_idx)
+	if not (result is Dictionary) or result.is_empty() or not result.has("offer"):
+		return
+	AudioManager.play_sfx(&"ui_click")
+	var new_offer: Dictionary = result.offer
+	_offers[entry_idx] = new_offer
+	var rerolls := int(result.get("rerolls_left", 0))
+	if entry_idx < _rerolls_left.size():
+		_rerolls_left[entry_idx] = rerolls
+	_update_card_slot_in_place(entry_idx, new_offer, rerolls)
+
+
+func _update_card_slot_in_place(entry_idx: int, raw_offer: Dictionary, rerolls: int) -> void:
+	var seen_ids := {}
+	for i in _offers.size():
+		if i != entry_idx and _offers[i] is Dictionary:
+			var oid: StringName = StringName(str(_offers[i].get("id", "")))
+			if oid != &"":
+				seen_ids[oid] = true
+	var data := _validate_offer(raw_offer, entry_idx, seen_ids)
+	var is_valid: bool = bool(data.ok)
+	var is_disabled: bool = (not is_valid) or bool(data.disabled)
+	var visual := _resolve_card_visual(data.icon_key, data.rewards) if is_valid else {"icon": &"error", "accent": COLOR_ERROR}
+	var accent: Color = visual.accent
+
+	var entry: Dictionary = _card_entries[entry_idx]
+	_kill_entry_tween(entry)
+	entry.id = data.id
+	entry.valid = is_valid
+	entry.disabled = is_disabled
+	entry.disabled_reason = String(data.disabled_reason)
+	entry.accent = accent
+
+	var card: Button = entry.button
+	card.disabled = is_disabled
+	card.focus_mode = Control.FOCUS_NONE if is_disabled else Control.FOCUS_ALL
+	card.mouse_default_cursor_shape = Control.CURSOR_ARROW if is_disabled else Control.CURSOR_POINTING_HAND
+	_apply_card_styleboxes(card, accent, false, is_disabled)
+
+	var emblem_bg: PanelContainer = entry.emblem_bg
+	var emblem_box := Style.rounded(
+		Color(accent.r, accent.g, accent.b, 0.14 if not is_disabled else 0.06),
+		Color(accent.r, accent.g, accent.b, 0.55 if not is_disabled else 0.22),
+		20, 2
+	)
+	emblem_box.shadow_size = 0
+	emblem_bg.add_theme_stylebox_override("panel", emblem_box)
+
+	var emblem: CardEmblem = entry.emblem
+	emblem.icon_type = visual.icon
+	emblem.accent = accent
+	emblem.dimmed = is_disabled
+	emblem.queue_redraw()
+
+	var title_lbl: Label = entry.title_lbl
+	title_lbl.text = String(data.title) if is_valid else "THẺ LỖI DỮ LIỆU"
+	title_lbl.add_theme_color_override("font_color", COLOR_INK if not is_disabled else (COLOR_ERROR if not is_valid else COLOR_MUTED))
+
+	var rewards_list: VBoxContainer = entry.rewards_list
+	for child in rewards_list.get_children():
+		rewards_list.remove_child(child)
+		child.queue_free()
+	var row_refs: Array[Dictionary] = []
+	if is_valid:
+		for item in data.rewards:
+			var built := _build_reward_row(item, is_disabled)
+			rewards_list.add_child(built.row)
+			row_refs.append(built)
+	entry.row_refs = row_refs
+
+	if not is_valid:
+		_style_cta(entry.cta_pill, entry.cta_label, "KHÔNG HỢP LỆ", Color(0.28, 0.08, 0.10, 0.8), COLOR_ERROR, COLOR_ERROR)
+	elif is_disabled:
+		_style_cta(entry.cta_pill, entry.cta_label, String(data.disabled_reason), Color("#111b26"), COLOR_CARD_DISABLED_BORDER, COLOR_MUTED)
+	else:
+		_style_cta(entry.cta_pill, entry.cta_label, "CHỌN", Color(accent.r, accent.g, accent.b, 0.16), Color(accent, 0.55), COLOR_INK)
+
+	_style_reroll_button(entry, rerolls)
+	_wire_focus_neighbors()
+	_update_responsive_layout()
+
+	var slot: Control = entry.slot
+	slot.pivot_offset = slot.size * 0.5
+	slot.scale = Vector2(0.94, 0.94)
+	var tw := slot.create_tween()
+	tw.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	tw.tween_property(slot, "scale", Vector2.ONE, 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	entry["hover_tween"] = tw
+
+
 func _lock_all_cards(selected_idx: int) -> void:
 	for i in range(_card_entries.size()):
 		var entry: Dictionary = _card_entries[i]
@@ -909,6 +1126,8 @@ func _lock_all_cards(selected_idx: int) -> void:
 		var slot: Control = entry.slot
 		var is_sel := (i == selected_idx)
 		card.disabled = true
+		if entry.has("reroll_btn"):
+			(entry.reroll_btn as Button).disabled = true
 		slot.scale = Vector2.ONE
 		_apply_card_styleboxes(card, entry.accent, is_sel, not is_sel)
 		slot.modulate = Color.WHITE if is_sel else Color(1.0, 1.0, 1.0, 0.52)
@@ -1038,21 +1257,21 @@ func _update_responsive_layout() -> void:
 		ui_scale = maxf(0.45, minf(vp.x / 1080.0, vp.y / 1320.0))
 
 	var pad_x := maxi(16, int(roundf(vp.x * 0.048)))
-	var pad_y := maxi(14, int(roundf(vp.y * 0.038)))
+	var pad_y := maxi(8, int(roundf(vp.y * (0.02 if vp.y < 760.0 else 0.038))))
 	_margin.add_theme_constant_override("margin_left", pad_x)
 	_margin.add_theme_constant_override("margin_right", pad_x)
 	_margin.add_theme_constant_override("margin_top", pad_y)
 	_margin.add_theme_constant_override("margin_bottom", pad_y)
-	_root_vbox.add_theme_constant_override("separation", maxi(10, int(roundf(22.0 * ui_scale))))
+	_root_vbox.add_theme_constant_override("separation", maxi(8, int(roundf((14.0 if vp.y < 760.0 else 22.0) * ui_scale))))
 
 	var h_sep := maxi(10, int(roundf(vp.x * 0.014)))
-	var v_sep := maxi(10, int(roundf(18.0 * ui_scale)))
+	var v_sep := maxi(8, int(roundf((10.0 if cols == 2 else 18.0) * ui_scale)))
 	_cards_grid.add_theme_constant_override("h_separation", h_sep)
 	_cards_grid.add_theme_constant_override("v_separation", v_sep)
 
 	var avail_w := maxf(280.0, vp.x - float(pad_x * 2) - float(h_sep * (cols - 1)))
 	var card_w := minf(floorf(avail_w / float(cols)), 420.0 * vp.x / 1920.0 if cols == 4 else 420.0 * ui_scale)
-	var base_card_h := floorf(vp.y * (0.39 if cols == 4 else 0.31))
+	var base_card_h := floorf(vp.y * (0.39 if cols == 4 else 0.27))
 
 	var inner_pad := maxi(10, int(roundf(20.0 * ui_scale)))
 	var emblem_outer := roundf(88.0 * ui_scale)
@@ -1098,6 +1317,15 @@ func _update_responsive_layout() -> void:
 		slot.custom_minimum_size = Vector2(card_w, base_card_h)
 		card.custom_minimum_size = Vector2(card_w, base_card_h)
 		slot.modulate = Color(1.0, 1.0, 1.0, 0.56 if card.disabled and not is_locked() else 1.0)
+		if entry.has("col"):
+			(entry.col as VBoxContainer).add_theme_constant_override("separation", 6 if vp.y < 760.0 else 10)
+		if entry.has("reroll_btn"):
+			var rbtn: Button = entry.reroll_btn
+			var ricon: Control = entry.reroll_icon
+			var rlbl: Label = entry.reroll_lbl
+			rbtn.custom_minimum_size = Vector2(maxf(64.0, roundf(96.0 * ui_scale)), maxf(24.0, roundf((28.0 if vp.y < 760.0 else 36.0) * ui_scale)))
+			ricon.custom_minimum_size = Vector2(maxf(14.0, roundf(18.0 * ui_scale)), maxf(14.0, roundf(18.0 * ui_scale)))
+			rlbl.add_theme_font_size_override("font_size", maxi(13, roundi(18.0 * ui_scale)))
 
 	if _eyebrow_label != null:
 		_eyebrow_label.add_theme_font_size_override("font_size", cta_fs)

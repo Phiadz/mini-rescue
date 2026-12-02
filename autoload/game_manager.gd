@@ -30,6 +30,8 @@ var truck_capacity: int = 1
 var boat_capacity: int = 1
 var _inventory := {}  # Types.Reward (placeable) -> int available
 var _card_offers: Array = []
+var _rerolls_left: Array[int] = []
+var _chosen_cards: Array = []
 var _awaiting_choice := false
 var _pending_wave_index := 0
 var _rng := RandomNumberGenerator.new()
@@ -146,6 +148,9 @@ func exit_to_menu() -> void:
 	_score_system.enabled = false
 	_awaiting_choice = false
 	_card_offers.clear()
+	_rerolls_left.clear()
+	_chosen_cards.clear()
+	EventBus.chosen_cards_changed.emit()
 	_reset_speed()
 	get_tree().paused = true
 	_set_state(Types.GameState.MENU)
@@ -154,6 +159,58 @@ func exit_to_menu() -> void:
 # --- Card Draft & Inventory API ---
 func get_card_offers() -> Array:
 	return _card_offers.duplicate(true)
+
+
+func get_rerolls_left() -> Array[int]:
+	return _rerolls_left.duplicate()
+
+
+func get_chosen_cards() -> Array:
+	return _chosen_cards.duplicate(true)
+
+
+func get_pending_wave_index() -> int:
+	return _pending_wave_index
+
+
+func reroll_card(slot_idx: int) -> Dictionary:
+	if state != Types.GameState.CARD_DRAFT or not _awaiting_choice:
+		return {}
+	if slot_idx < 0 or slot_idx >= _card_offers.size() or slot_idx >= _rerolls_left.size():
+		return {}
+	if _rerolls_left[slot_idx] <= 0:
+		return {}
+	var other_ids := {}
+	for i in _card_offers.size():
+		if i != slot_idx:
+			other_ids[_card_offers[i].get('id', &'')] = true
+	var cur_id: StringName = _card_offers[slot_idx].get('id', &'')
+	var wave_number := _pending_wave_index + 1
+	var t := Config.get_pressure_tier(wave_number)
+	var amount_scale := mini(Config.CARD_AMOUNT_SCALE_MAX, 1 + floori(float(t - 1) / 2.0))
+	var infra_mult := minf(Config.CARD_INFRA_WEIGHT_MAX_MULT, 1.0 + Config.CARD_INFRA_WEIGHT_STEP * float(t - 1))
+	var pool: Array = []
+	var weights: Array[float] = []
+	for tpl in Config.CARD_CATALOG:
+		if _is_template_maxed(tpl) or other_ids.has(tpl.id) or tpl.id == cur_id:
+			continue
+		var w: float = float(tpl.base_weight)
+		if _template_has_infra(tpl):
+			w *= infra_mult
+		pool.append(tpl)
+		weights.append(w)
+	if pool.is_empty():
+		for tpl in Config.CARD_CATALOG:
+			if not _is_template_maxed(tpl) and not other_ids.has(tpl.id):
+				pool.append(tpl)
+				weights.append(float(tpl.base_weight))
+	if pool.is_empty():
+		return {}
+	var picked: Dictionary = pool[_pick_weighted_index(weights)]
+	var new_offer := _build_scaled_offer(picked, amount_scale)
+	_rerolls_left[slot_idx] -= 1
+	_card_offers[slot_idx] = new_offer
+	return {'offer': new_offer.duplicate(true), 'rerolls_left': _rerolls_left[slot_idx]}
 
 
 func choose_card(card_id: StringName) -> bool:
@@ -169,6 +226,11 @@ func choose_card(card_id: StringName) -> bool:
 		return false
 	_awaiting_choice = false
 	_card_offers.clear()
+	_rerolls_left.clear()
+	var record := chosen.duplicate(true)
+	record['wave'] = _pending_wave_index + 1
+	_chosen_cards.append(record)
+	EventBus.chosen_cards_changed.emit()
 	for r in chosen.get('rewards', []):
 		grant_reward(int(r.get('reward_id', -1)), int(r.get('amount', 0)))
 	get_tree().paused = false
@@ -214,6 +276,12 @@ func grant_reward(reward_id: int, amount: int) -> bool:
 			_inventory[reward_id] = get_inventory(reward_id) + amount
 			_emit_inventory(reward_id)
 			return true
+		Types.Reward.STOCK_FOOD:
+			RescueManager.add_stock_to_hubs(Types.SupplyType.FOOD, amount)
+			return true
+		Types.Reward.STOCK_MEDICAL:
+			RescueManager.add_stock_to_hubs(Types.SupplyType.MEDICAL, amount)
+			return true
 	push_warning('GameManager.grant_reward: reward_id không hợp lệ (%d)' % reward_id)
 	return false
 
@@ -256,8 +324,27 @@ func _open_card_draft(next_wave_index: int) -> void:
 	_score_system.enabled = false
 	get_tree().paused = true
 	_card_offers = _generate_card_offers(next_wave_index + 1)
+	_rerolls_left.clear()
+	for _i in _card_offers.size():
+		_rerolls_left.append(Config.REROLLS_PER_CARD)
 	_set_state(Types.GameState.CARD_DRAFT)
 	EventBus.card_offers_ready.emit(_card_offers.duplicate(true))
+
+
+func _build_scaled_offer(tpl: Dictionary, amount_scale: int) -> Dictionary:
+	var scaled_rewards: Array[Dictionary] = []
+	for r in tpl.rewards:
+		var rid: int = int(r.reward_id)
+		var amt: int = int(r.amount)
+		if rid != Types.Reward.UPGRADE_TRUCK_CAP and rid != Types.Reward.UPGRADE_BOAT_CAP:
+			amt *= amount_scale
+		scaled_rewards.append({'reward_id': rid, 'amount': amt})
+	return {
+		'id': tpl.id,
+		'title': tpl.title,
+		'icon_key': tpl.icon_key,
+		'rewards': scaled_rewards,
+	}
 
 
 func _generate_card_offers(wave_number: int) -> Array:
@@ -283,19 +370,7 @@ func _generate_card_offers(wave_number: int) -> Array:
 		var tpl: Dictionary = pool[idx]
 		pool.remove_at(idx)
 		weights.remove_at(idx)
-		var scaled_rewards: Array[Dictionary] = []
-		for r in tpl.rewards:
-			var rid: int = int(r.reward_id)
-			var amt: int = int(r.amount)
-			if rid != Types.Reward.UPGRADE_TRUCK_CAP and rid != Types.Reward.UPGRADE_BOAT_CAP:
-				amt *= amount_scale
-			scaled_rewards.append({'reward_id': rid, 'amount': amt})
-		offers.append({
-			'id': tpl.id,
-			'title': tpl.title,
-			'icon_key': tpl.icon_key,
-			'rewards': scaled_rewards,
-		})
+		offers.append(_build_scaled_offer(tpl, amount_scale))
 	return offers
 
 
@@ -492,6 +567,9 @@ func _reset_counters() -> void:
 	_awaiting_choice = false
 	_pending_wave_index = 0
 	_card_offers.clear()
+	_rerolls_left.clear()
+	_chosen_cards.clear()
+	EventBus.chosen_cards_changed.emit()
 	_inventory.clear()
 	_inventory[Types.Reward.FERRY] = Config.START_FERRIES
 	_stage = 0

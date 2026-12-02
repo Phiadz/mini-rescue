@@ -34,6 +34,8 @@ var _current_ui_fit: float = 1.0
 var current_view: String = "menu"
 var _draft_has_offers := false
 var _draft_sync_ticket := 0
+var _draft_inspecting_map := false
+var _draft_toggle_btn: Button
 var _settings_from_menu := false
 var _settings_resume_game := false
 
@@ -67,6 +69,7 @@ func _ready() -> void:
 		debug_panel = DebugPanel.new()
 		debug_panel.theme = UITheme
 		add_child(debug_panel)
+	_build_draft_toggle_button()
 
 	flood_overlay = Node2D.new()
 	flood_overlay.set_script(FloodWarningOverlay)
@@ -274,18 +277,21 @@ func _show(name: String) -> void:
 	current_view = name
 	_set_legacy_visible(menu, name == "menu")
 	_set_legacy_visible(guide, name == "guide")
-	hud.visible = name in ["hud", "pause", "reward"]
+	hud.visible = name in ["hud", "pause", "reward", "draft_inspect"]
 	_set_legacy_visible(pause, name == "pause")
 	reward.visible = name == "reward"
 	_set_legacy_visible(ending, name == "end")
 	_set_legacy_visible(audio, name == "settings")
-	sos.visible = name in ["hud", "pause", "reward"]
-	flood_overlay.visible = name in ["hud", "pause", "reward"]
+	sos.visible = name in ["hud", "pause", "reward", "draft_inspect"]
+	flood_overlay.visible = name in ["hud", "pause", "reward", "draft_inspect"]
 	_screen_backdrop.visible = name in ["menu", "guide", "settings"]
 	_modal_backdrop.visible = name in ["pause", "end", "settings"]
 	hud.set("enabled", name == "hud")
+	if hud.get("tool_bar") != null:
+		hud.get("tool_bar").set("draft_open", name == "reward")
 	if debug_panel != null:
-		debug_panel.call("set_game_active", name in ["hud", "pause"])
+		debug_panel.call("set_game_active", name in ["hud", "pause", "draft_inspect"])
+	_sync_draft_toggle_button()
 
 
 func _open_settings() -> void:
@@ -351,6 +357,7 @@ func _card_draft_state() -> int:
 	return int(Types.GameState.get("CARD_DRAFT", -1))
 
 func _open_card_draft() -> void:
+	_draft_inspecting_map = false
 	_draft_sync_ticket += 1
 	var ticket := _draft_sync_ticket
 	if not _draft_has_offers:
@@ -384,6 +391,7 @@ func _on_game_state_changed(state: int) -> void:
 	var card_draft_state := _card_draft_state()
 	if state == Types.GameState.MENU:
 		_draft_has_offers = false
+		_draft_inspecting_map = false
 		AudioManager.play_bgm(&"")
 		_show("menu")
 	elif card_draft_state != -1 and state == card_draft_state:
@@ -394,10 +402,12 @@ func _on_game_state_changed(state: int) -> void:
 		hud.set("enabled", false)
 	elif state == Types.GameState.PLAYING or state == Types.GameState.WAVE_BREAK:
 		_draft_has_offers = false
-		if current_view == "pause" or current_view == "reward":
+		_draft_inspecting_map = false
+		if current_view in ["pause", "reward", "draft_inspect"]:
 			_show("hud")
 		else:
 			hud.set("enabled", current_view in ["hud", "reward"])
+	_sync_draft_toggle_button()
 
 func _on_won(stats: Dictionary) -> void:
 	_draft_has_offers = false
@@ -407,6 +417,60 @@ func _on_won(stats: Dictionary) -> void:
 
 func _on_lost(stats: Dictionary) -> void:
 	_draft_has_offers = false
+	_draft_inspecting_map = false
 	AudioManager.play_bgm(&"")
 	ending.call("set_result", false, stats)
 	_show("end")
+
+
+func _build_draft_toggle_button() -> void:
+	_draft_toggle_btn = Button.new()
+	_draft_toggle_btn.name = "DraftInspectButton"
+	_draft_toggle_btn.text = "Quay lại"
+	_draft_toggle_btn.focus_mode = Control.FOCUS_NONE
+	_draft_toggle_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_draft_toggle_btn.anchor_left = 1.0
+	_draft_toggle_btn.anchor_right = 1.0
+	_draft_toggle_btn.anchor_top = 1.0
+	_draft_toggle_btn.anchor_bottom = 1.0
+	_draft_toggle_btn.offset_left = -216
+	_draft_toggle_btn.offset_right = -24
+	_draft_toggle_btn.offset_top = -78
+	_draft_toggle_btn.offset_bottom = -24
+	_draft_toggle_btn.add_theme_font_override("font", load("res://assets/fonts/BeVietnamPro-Bold.ttf"))
+	_draft_toggle_btn.add_theme_font_size_override("font_size", 17)
+	_draft_toggle_btn.add_theme_color_override("font_color", Color("#f2f8ff"))
+	_draft_toggle_btn.add_theme_color_override("font_hover_color", Color("#ffd23f"))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color("#121e2b")
+	normal.border_color = Color("#4fd3ec")
+	normal.set_border_width_all(2)
+	normal.set_corner_radius_all(12)
+	var hover := normal.duplicate()
+	hover.bg_color = Color("#1a2b3d")
+	hover.border_color = Color("#ffd23f")
+	_draft_toggle_btn.add_theme_stylebox_override("normal", normal)
+	_draft_toggle_btn.add_theme_stylebox_override("hover", hover)
+	_draft_toggle_btn.add_theme_stylebox_override("pressed", hover)
+	_draft_toggle_btn.visible = false
+	_draft_toggle_btn.pressed.connect(_on_draft_toggle_pressed)
+	add_child(_draft_toggle_btn)
+
+
+func _on_draft_toggle_pressed() -> void:
+	if GameManager.state != _card_draft_state():
+		return
+	AudioManager.play_sfx(&"ui_click")
+	_draft_inspecting_map = not _draft_inspecting_map
+	_show("draft_inspect" if _draft_inspecting_map else "reward")
+
+
+func _sync_draft_toggle_button() -> void:
+	if _draft_toggle_btn == null:
+		return
+	var pending_wave: int = GameManager.get_pending_wave_index() if GameManager.has_method("get_pending_wave_index") else 0
+	var is_draft := GameManager.state == _card_draft_state() and pending_wave >= 1 and current_view in ["reward", "draft_inspect"]
+	_draft_toggle_btn.visible = is_draft
+	if is_draft:
+		_draft_toggle_btn.text = "Quay lại chọn thẻ" if _draft_inspecting_map else "Quay lại"
+		_draft_toggle_btn.tooltip_text = "Quay lại bảng chọn thẻ nâng cấp" if _draft_inspecting_map else "Tạm ẩn bảng chọn thẻ để xem bản đồ và kho hàng"

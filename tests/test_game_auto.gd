@@ -73,27 +73,30 @@ func _test_endless_profiles_and_card_scaling() -> void:
 				'wave %d giữ profile và hạn SOS cố định' % [i + 1])
 
 	var p4: Dictionary = Config.get_wave_profile(4)
-	_check(is_equal_approx(float(p4.water_peak), 90.0) and is_equal_approx(float(p4.sos_interval), 3.5)
-			and int(p4.sos_max) == 11 and is_equal_approx(float(p4.house_interval), 4.75),
-			'wave 4 (tier 1): đúng công thức endless')
+	_check(is_equal_approx(float(p4.water_peak), 0.0) and bool(p4.flood_receding)
+			and is_equal_approx(float(p4.sos_interval), 1.45)
+			and int(p4.sos_max) == 38 and is_equal_approx(float(p4.house_interval), 4.25),
+			'wave 4 (tier 1): đúng công thức endless và rút nước')
 	_check(is_equal_approx(float(p4.deadline_food), Config.SOS_DEADLINE)
 			and is_equal_approx(float(p4.deadline_medical), Config.SOS_DEADLINE),
 			'wave 4: hạn SOS vẫn cố định')
 	var p6: Dictionary = Config.get_wave_profile(6)
-	_check(is_equal_approx(float(p6.sos_interval), 3.2) and int(p6.sos_max) == 12
-			and is_equal_approx(float(p6.house_interval), 4.5)
+	_check(is_equal_approx(float(p6.water_peak), 0.0) and bool(p6.flood_receding)
+			and is_equal_approx(float(p6.sos_interval), 1.3) and int(p6.sos_max) == 40
+			and is_equal_approx(float(p6.house_interval), 4.0)
 			and is_equal_approx(float(p6.deadline_food), Config.SOS_DEADLINE)
 			and is_equal_approx(float(p6.deadline_medical), Config.SOS_DEADLINE),
 			'wave 6 (tier 2): đúng công thức endless')
 	var p8: Dictionary = Config.get_wave_profile(8)
-	_check(is_equal_approx(float(p8.sos_interval), 2.9) and int(p8.sos_max) == 13
-			and is_equal_approx(float(p8.house_interval), 4.25)
+	_check(is_equal_approx(float(p8.water_peak), 45.0) and not bool(p8.flood_receding)
+			and is_equal_approx(float(p8.sos_interval), 1.15) and int(p8.sos_max) == 42
+			and is_equal_approx(float(p8.house_interval), 3.75)
 			and is_equal_approx(float(p8.deadline_food), Config.SOS_DEADLINE)
 			and is_equal_approx(float(p8.deadline_medical), Config.SOS_DEADLINE),
-			'wave 8 (tier 3): đúng công thức endless')
+			'wave 8 (tier 3): đúng công thức endless và chu kỳ dâng lại')
 	var p18: Dictionary = Config.get_wave_profile(18)
-	_check(is_equal_approx(float(p18.sos_interval), 2.0) and int(p18.sos_max) == 16
-			and is_equal_approx(float(p18.house_interval), 3.0)
+	_check(is_equal_approx(float(p18.sos_interval), 0.8) and int(p18.sos_max) == 48
+			and is_equal_approx(float(p18.house_interval), 2.5)
 			and is_equal_approx(float(p18.deadline_food), Config.SOS_DEADLINE)
 			and is_equal_approx(float(p18.deadline_medical), Config.SOS_DEADLINE),
 			'wave 18 (tier 8): deadline vẫn cố định')
@@ -158,6 +161,25 @@ func _test_card_draft_and_inventory() -> void:
 	GameManager.refund_item(Types.Reward.TRAFFIC_LIGHT, 1)
 	_check(GameManager.get_inventory(Types.Reward.TRAFFIC_LIGHT) == 2, 'refund_item hoàn đúng 1')
 	_check(not GameManager.try_consume_item(Types.Reward.ROUNDABOUT, 1), 'consume khi hết hàng trả false')
+	_check(GameManager.get_chosen_cards().size() == 1, 'lưu lại thẻ đã chọn để xem trong HUD')
+	var hub0 = RescueManager._hubs.values()[0]
+	var before_food: int = int(hub0.stock[Types.SupplyType.FOOD])
+	_check(hub0.tick(10.0).is_empty(), 'kho không còn tự regen theo thời gian')
+	_check(GameManager.grant_reward(Types.Reward.STOCK_FOOD, 20)
+			and int(hub0.stock[Types.SupplyType.FOOD]) == before_food + 20,
+			'thẻ STOCK_FOOD cộng 20 hàng vào kho')
+	GameManager._open_card_draft(1)
+	var rr1 := GameManager.reroll_card(0)
+	var rr2 := GameManager.reroll_card(0)
+	var rr3 := GameManager.reroll_card(0)
+	_check(not rr1.is_empty() and not rr2.is_empty() and rr3.is_empty()
+			and GameManager.get_rerolls_left()[0] == 0 and GameManager.get_rerolls_left()[1] == 2,
+			'mỗi thẻ có tối đa 2 lượt reroll độc lập')
+	GameManager.choose_card(GameManager.get_card_offers()[0].id)
+	_check(GameManager.get_chosen_cards().size() == 2
+			and int(GameManager.get_chosen_cards()[0].wave) == 1
+			and int(GameManager.get_chosen_cards()[1].wave) == 2,
+			'thẻ đã chọn ở đợt 1 và đợt 2 được giữ lại đầy đủ cùng lúc')
 
 
 func _test_endless_milestone_win() -> void:
@@ -385,6 +407,10 @@ func _test_stages() -> void:
 	var hubs := GraphManager.get_node_ids().filter(func(id: int) -> bool: return GraphManager.get_map_node(id).kind == Types.NodeKind.HUB)
 	_check(hubs.all(func(id: int) -> bool: return rect1.has_point(GraphManager.get_map_node(id).pos)), 'vùng 1 có đủ hai kho')
 	GameManager.choose_card(GameManager.get_card_offers()[0].id)
+	_check(GameManager.get_chosen_cards().size() == 2
+			and int(GameManager.get_chosen_cards()[0].wave) == 1
+			and int(GameManager.get_chosen_cards()[1].wave) == 2,
+			'thẻ đã chọn ở đợt 1 và đợt 2 được giữ lại đầy đủ cùng lúc')
 	await _wait_frames(30)
 	_check(is_equal_approx(cam.zoom.x, float(stages[1].zoom) * fit), 'camera thu ra %.2f lần sau khi chuyển vùng (%.2f)' % [float(stages[1].zoom) * fit, cam.zoom.x])
 	GameManager._enter_stage(stages.size() - 1, false)
@@ -455,6 +481,12 @@ func _verify_rewards_applied(rewards: Array, limit_before: int, vehicles_before:
 					return false
 			Types.Reward.UPGRADE_BOAT_CAP:
 				if GameManager.boat_capacity != 2:
+					return false
+			Types.Reward.STOCK_FOOD:
+				if int(RescueManager._hubs.values()[0].stock[Types.SupplyType.FOOD]) < Config.STOCK_START + amt:
+					return false
+			Types.Reward.STOCK_MEDICAL:
+				if int(RescueManager._hubs.values()[0].stock[Types.SupplyType.MEDICAL]) < Config.STOCK_START + amt:
 					return false
 			_:
 				if GameManager.get_inventory(rid) < amt:

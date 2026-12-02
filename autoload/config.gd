@@ -53,15 +53,16 @@ const SOS_DEADLINE := 50.0
 # --- Endless & Card Draft ---
 const START_FERRIES := 1
 const CARD_CHOICES_COUNT := 4
+const REROLLS_PER_CARD := 2
 const ENDLESS_WATER_PEAK := 65.0
-const ENDLESS_SOS_INTERVAL_BASE := 3.8
-const ENDLESS_SOS_INTERVAL_STEP := 0.3
-const ENDLESS_SOS_INTERVAL_MIN := 2.0
-const ENDLESS_SOS_MAX_BASE := 10
-const ENDLESS_SOS_MAX_CAP := 16
-const ENDLESS_HOUSE_INTERVAL_BASE := 5.0
+const ENDLESS_SOS_INTERVAL_BASE := 1.6
+const ENDLESS_SOS_INTERVAL_STEP := 0.15
+const ENDLESS_SOS_INTERVAL_MIN := 0.8
+const ENDLESS_SOS_MAX_BASE := 36
+const ENDLESS_SOS_MAX_CAP := 48
+const ENDLESS_HOUSE_INTERVAL_BASE := 4.5
 const ENDLESS_HOUSE_INTERVAL_STEP := 0.25
-const ENDLESS_HOUSE_INTERVAL_MIN := 3.0
+const ENDLESS_HOUSE_INTERVAL_MIN := 2.5
 const ENDLESS_FOOD_RATIO := 0.55
 const CARD_INFRA_WEIGHT_STEP := 0.15
 const CARD_INFRA_WEIGHT_MAX_MULT := 2.0
@@ -70,46 +71,68 @@ const CARD_AMOUNT_SCALE_MAX := 3
 const CARD_CATALOG := [
 	{
 		'id': &'road_supply',
-		'title': '+20 Ô đường',
+		'title': '+20 Ô đường & Hàng',
 		'icon_key': &'road_supply',
 		'base_weight': 20.0,
-		'rewards': [{'reward_id': Types.Reward.MORE_EDGES, 'amount': 20}],
+		'rewards': [
+			{'reward_id': Types.Reward.MORE_EDGES, 'amount': 20},
+			{'reward_id': Types.Reward.STOCK_FOOD, 'amount': 11},
+			{'reward_id': Types.Reward.STOCK_MEDICAL, 'amount': 11},
+		],
+	},
+	{
+		'id': &'supply_crate',
+		'title': 'Kho dự trữ khẩn cấp',
+		'icon_key': &'supply_crate',
+		'base_weight': 14.0,
+		'rewards': [
+			{'reward_id': Types.Reward.STOCK_FOOD, 'amount': 25},
+			{'reward_id': Types.Reward.STOCK_MEDICAL, 'amount': 25},
+		],
 	},
 	{
 		'id': &'truck_fleet',
-		'title': '+2 Xe tải',
+		'title': '+2 Xe tải & Lương thực',
 		'icon_key': &'truck_fleet',
 		'base_weight': 10.0,
-		'rewards': [{'reward_id': Types.Reward.EXTRA_TRUCK, 'amount': 2}],
+		'rewards': [
+			{'reward_id': Types.Reward.EXTRA_TRUCK, 'amount': 2},
+			{'reward_id': Types.Reward.STOCK_FOOD, 'amount': 11},
+		],
 	},
 	{
 		'id': &'boat_fleet_ferry',
-		'title': '+2 Ca-nô & +1 Phà',
+		'title': '+2 Ca-nô, Phà & Y tế',
 		'icon_key': &'boat_fleet_ferry',
 		'base_weight': 10.0,
 		'rewards': [
 			{'reward_id': Types.Reward.EXTRA_BOAT, 'amount': 2},
 			{'reward_id': Types.Reward.FERRY, 'amount': 1},
+			{'reward_id': Types.Reward.STOCK_MEDICAL, 'amount': 11},
 		],
 	},
 	{
 		'id': &'junction_kit',
-		'title': 'Bộ nút giao',
+		'title': 'Bộ nút giao & Hàng',
 		'icon_key': &'junction_kit',
 		'base_weight': 15.0,
 		'rewards': [
 			{'reward_id': Types.Reward.TRAFFIC_LIGHT, 'amount': 1},
 			{'reward_id': Types.Reward.ROUNDABOUT, 'amount': 1},
+			{'reward_id': Types.Reward.STOCK_FOOD, 'amount': 9},
+			{'reward_id': Types.Reward.STOCK_MEDICAL, 'amount': 9},
 		],
 	},
 	{
 		'id': &'highway_ferry',
-		'title': 'Cao tốc & Phà',
+		'title': 'Cao tốc, Phà & Hàng',
 		'icon_key': &'highway_ferry',
 		'base_weight': 15.0,
 		'rewards': [
 			{'reward_id': Types.Reward.HIGHWAY, 'amount': 1},
 			{'reward_id': Types.Reward.FERRY, 'amount': 1},
+			{'reward_id': Types.Reward.STOCK_FOOD, 'amount': 9},
+			{'reward_id': Types.Reward.STOCK_MEDICAL, 'amount': 9},
 		],
 	},
 	{
@@ -120,6 +143,7 @@ const CARD_CATALOG := [
 		'rewards': [
 			{'reward_id': Types.Reward.MORE_EDGES, 'amount': 20},
 			{'reward_id': Types.Reward.UPGRADE_BOAT_CAP, 'amount': 1},
+			{'reward_id': Types.Reward.STOCK_MEDICAL, 'amount': 11},
 		],
 	},
 	{
@@ -130,6 +154,7 @@ const CARD_CATALOG := [
 		'rewards': [
 			{'reward_id': Types.Reward.MORE_EDGES, 'amount': 20},
 			{'reward_id': Types.Reward.UPGRADE_TRUCK_CAP, 'amount': 1},
+			{'reward_id': Types.Reward.STOCK_FOOD, 'amount': 11},
 		],
 	},
 	{
@@ -140,21 +165,22 @@ const CARD_CATALOG := [
 		'rewards': [
 			{'reward_id': Types.Reward.MORE_EDGES, 'amount': 20},
 			{'reward_id': Types.Reward.HIGHWAY, 'amount': 1},
+			{'reward_id': Types.Reward.STOCK_FOOD, 'amount': 10},
 		],
 	},
 ]
 
 # --- Giao hàng, kho, SOS ---
 const DELIVERY_TIME := 0.5
-const SOS_COOLDOWN := 20.0
-const STOCK_START := 12
-const STOCK_MAX := 20
-const STOCK_REGEN := 10.0
+const SOS_COOLDOWN := 3.0
+const STOCK_START := 50
+const STOCK_MAX := 999
+const STOCK_REGEN := 0.0
 const MAX_PRIORITIZED := 2
 
 # --- Xe dân (xe máy, ô tô con của từng nhà) ---
 const CIVILIAN_LOAD_TIME := 0.3    # giây nhận hàng ở kho
-const MOTORBIKE_RATIO := 0.7       # 70% nhà có xe máy, còn lại là ô tô con
+const MOTORBIKE_RATIO := 0.45      # 45% nhà có xe máy, còn lại là ô tô con (nhiều ô tô hơn để dễ thấy ùn tắc)
 const CIVILIAN_FADE_TIME := 0.25   # giây mờ dần khi xe gặp ngập và biến mất
 
 # --- Nâng cấp tải trọng xe cứu hộ ---
@@ -190,9 +216,9 @@ const SPEED_FACTOR := {
 # sos_units: số phần hàng mỗi SOS cần; mỗi xe chở 1 phần. Mỗi nhà chỉ cần 1 xe (góp ý của Lộc: một xe tải đủ cho một nhà).
 # house_interval: bản đồ có cổng thì cứ chừng ấy giây lại mọc thêm một nhà quanh một khu đã mở.
 const WAVES := [
-	{water_peak = 25.0, sos_interval = 7.0, sos_max = 6, sos_units = 1, house_interval = 9.0, food_ratio = 0.70, deadline_food = SOS_DEADLINE, deadline_medical = SOS_DEADLINE},
-	{water_peak = 45.0, sos_interval = 5.0, sos_max = 8, sos_units = 1, house_interval = 7.0, food_ratio = 0.60, deadline_food = SOS_DEADLINE, deadline_medical = SOS_DEADLINE},
-	{water_peak = 65.0, sos_interval = 3.8, sos_max = 10, sos_units = 1, house_interval = 5.0, food_ratio = 0.55, deadline_food = SOS_DEADLINE, deadline_medical = SOS_DEADLINE},
+	{water_peak = 25.0, sos_interval = 3.0, sos_max = 24, sos_units = 1, house_interval = 7.5, food_ratio = 0.70, deadline_food = SOS_DEADLINE, deadline_medical = SOS_DEADLINE},
+	{water_peak = 45.0, sos_interval = 2.2, sos_max = 30, sos_units = 1, house_interval = 5.5, food_ratio = 0.60, deadline_food = SOS_DEADLINE, deadline_medical = SOS_DEADLINE},
+	{water_peak = 65.0, sos_interval = 1.6, sos_max = 36, sos_units = 1, house_interval = 4.5, food_ratio = 0.55, deadline_food = SOS_DEADLINE, deadline_medical = SOS_DEADLINE},
 ]
 
 # Nhà mọc dần: mỗi khu (điểm có tên) có tối đa HOUSE_MAX_PER_DISTRICT nhà, cách khu tối đa HOUSE_RADIUS ô.
@@ -218,16 +244,23 @@ func get_pressure_tier(wave_number: int) -> int:
 	return floori(float(wave_number - 4) / 2.0) + 1
 
 
-# Cấu hình đợt theo chỉ số 1-based: wave 1..3 giữ nguyên WAVES; wave >= 4 sinh theo pressure_tier.
+# Cấu hình đợt theo chỉ số 1-based: wave 1..3 giữ nguyên WAVES; wave >= 4 sinh theo pressure_tier và chu kỳ 3 wave dâng – 3 wave rút.
 func get_wave_profile(wave_number: int) -> Dictionary:
 	var n := maxi(wave_number, 1)
 	if n <= WAVES.size():
-		return WAVES[n - 1].duplicate()
+		var base: Dictionary = WAVES[n - 1].duplicate()
+		base['flood_receding'] = false
+		return base
+	var cycle_waves := maxi(WAVES.size(), 1)
+	var cycle_pos := (n - 1) % (cycle_waves * 2)
+	var flood_receding := cycle_pos >= cycle_waves
+	var water_peak: float = 0.0 if flood_receding else float(WAVES[cycle_pos].water_peak)
 	var t := get_pressure_tier(n)
 	return {
-		'water_peak': ENDLESS_WATER_PEAK,
+		'water_peak': water_peak,
+		'flood_receding': flood_receding,
 		'sos_interval': maxf(ENDLESS_SOS_INTERVAL_MIN, ENDLESS_SOS_INTERVAL_BASE - ENDLESS_SOS_INTERVAL_STEP * float(t)),
-		'sos_max': mini(ENDLESS_SOS_MAX_CAP, ENDLESS_SOS_MAX_BASE + t),
+		'sos_max': mini(ENDLESS_SOS_MAX_CAP, ENDLESS_SOS_MAX_BASE + t * 2),
 		'sos_units': 1,
 		'house_interval': maxf(ENDLESS_HOUSE_INTERVAL_MIN, ENDLESS_HOUSE_INTERVAL_BASE - ENDLESS_HOUSE_INTERVAL_STEP * float(t)),
 		'food_ratio': ENDLESS_FOOD_RATIO,

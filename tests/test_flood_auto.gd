@@ -175,6 +175,36 @@ func _test_schedule() -> void:
 	_check(low3 < 42.0 and Config.ENDLESS_WATER_PEAK <= peak3,
 			'nước rút đủ sâu và endless không lập tức quay về đỉnh 90')
 	FloodManager.stop_rising()
+	FloodManager.water_level = low3
+	FloodManager.start_wave(3)
+	var end4: float = FloodManager.level_at(Config.WAVE_DURATION)
+	_check(FloodManager.is_receding() and end4 < low3 and end4 > 0.0,
+			'đợt 4 bắt đầu rút dần từ %.2f xuống %.2f' % [low3, end4])
+	FloodManager.stop_rising()
+	FloodManager.water_level = end4
+	FloodManager.start_wave(4)
+	var end5: float = FloodManager.level_at(Config.WAVE_DURATION)
+	_check(end5 < end4 and end5 > 0.0, 'đợt 5 tiếp tục rút dần (%.2f -> %.2f)' % [end4, end5])
+	FloodManager.stop_rising()
+	FloodManager.water_level = end5
+	FloodManager.start_wave(5)
+	var end6: float = FloodManager.level_at(Config.WAVE_DURATION)
+	_check(absf(end6) < 0.001, 'hết đợt 6 nước rút về 0%% (%.2f)' % end6)
+	FloodManager.stop_rising()
+	FloodManager.water_level = end6
+	FloodManager.start_wave(6)
+	var peak7: float = FloodManager.level_at(Config.WAVE_RISE_TIME)
+	_check(not FloodManager.is_receding() and is_equal_approx(peak7, Config.WAVES[0].water_peak),
+			'đợt 7 bắt đầu chu kỳ dâng mới (%.2f)' % peak7)
+	FloodManager.stop_rising()
+	FloodManager.water_level = FloodManager.level_at(Config.WAVE_DURATION)
+	FloodManager.start_wave(7)
+	FloodManager.stop_rising()
+	FloodManager.water_level = FloodManager.level_at(Config.WAVE_DURATION)
+	FloodManager.start_wave(8)
+	var peak9: float = FloodManager.level_at(Config.WAVE_RISE_TIME)
+	_check(is_equal_approx(peak9, Config.WAVES[2].water_peak), 'đợt 9 đạt lại đỉnh %.0f%%' % peak9)
+	FloodManager.stop_rising()
 
 
 func _test_recede() -> void:

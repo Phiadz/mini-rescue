@@ -181,6 +181,42 @@ class HudIcon extends Control:
 					c + Vector2(0.0, s * 0.74),
 					c + Vector2(-s * 0.74, 0.0),
 				]), color)
+			&"upgrade_cards":
+				var cards_spec := [
+					{"center": c + Vector2(s * 0.34, s * 0.04), "angle": 0.24, "fill": Color("#e84855")},
+					{"center": c + Vector2(s * 0.12, -s * 0.04), "angle": 0.08, "fill": Color("#f5b731")},
+					{"center": c + Vector2(-s * 0.12, -s * 0.04), "angle": -0.08, "fill": Color("#5b7cfa")},
+					{"center": c + Vector2(-s * 0.34, s * 0.06), "angle": -0.24, "fill": Color("#3bb273")},
+				]
+				var cw := s * 0.62
+				var ch := s * 0.92
+				for spec in cards_spec:
+					var cc: Vector2 = spec.center
+					var ang: float = spec.angle
+					var cos_a := cos(ang)
+					var sin_a := sin(ang)
+					var rot := func(v: Vector2) -> Vector2:
+						return cc + Vector2(v.x * cos_a - v.y * sin_a, v.x * sin_a + v.y * cos_a)
+					var outer := PackedVector2Array([
+						rot.call(Vector2(-cw, -ch)),
+						rot.call(Vector2(cw, -ch)),
+						rot.call(Vector2(cw, ch)),
+						rot.call(Vector2(-cw, ch)),
+					])
+					var inner_pad := s * 0.12
+					var iw := cw - inner_pad
+					var ih := ch - inner_pad
+					var inner := PackedVector2Array([
+						rot.call(Vector2(-iw, -ih)),
+						rot.call(Vector2(iw, -ih)),
+						rot.call(Vector2(iw, ih)),
+						rot.call(Vector2(-iw, ih)),
+					])
+					draw_colored_polygon(outer, Color("#f5eedc"))
+					draw_colored_polygon(inner, spec.fill)
+					var border := outer.duplicate()
+					border.append(outer[0])
+					draw_polyline(border, Color("#2b211e"), 1.6, true)
 
 
 # 3 chấm trạng thái thất bại: phân biệt rõ chưa dùng / đã dùng (có dấu X) / gần thua (nhấp nháy) / thua.
@@ -244,6 +280,12 @@ var speed_buttons: Dictionary = {}  # speed (1/2/3) -> Button
 var menu_arrow_btn: Button
 var menu_arrow_icon: HudIcon
 var menu_dropdown: PanelContainer
+var upgrade_cards_btn: Button
+var upgrade_count_lbl: Label
+var upgrade_overlay: Control
+var upgrade_cards_box: VBoxContainer
+var upgrade_detail_title: Label
+var upgrade_detail_body: Label
 var draw_mode_btn: Button
 var draw_mode_icon: HudIcon
 var erase_mode_btn: Button
@@ -290,9 +332,11 @@ func _ready() -> void:
 	_build_clock_controls()
 	_build_right_mode_dock()
 	_build_tool_bar()
+	_build_upgrade_cards_ui()
 	_connect_signals()
 	_sync_mode_buttons()
 	_sync_clock_buttons(true)
+	_refresh_upgrade_cards()
 
 
 func _style_pill(bg: Color, border: Color, radius: int = 16, bw: int = 2) -> StyleBoxFlat:
@@ -740,13 +784,18 @@ func _connect_signals() -> void:
 	EventBus.water_level_changed.connect(_on_water)
 	EventBus.flood_warning.connect(_on_warning)
 	EventBus.active_tool_changed.connect(_on_tool_changed)
+	if EventBus.has_signal("chosen_cards_changed"):
+		EventBus.chosen_cards_changed.connect(_refresh_upgrade_cards)
 	if EventBus.has_signal("ferry_routes_changed"):
 		EventBus.ferry_routes_changed.connect(_on_ferry_routes)
 
 
 func _on_game_started() -> void:
 	menu_dropdown.visible = false
+	if upgrade_overlay != null:
+		upgrade_overlay.visible = false
 	menu_arrow_icon.set_icon(&"chevron_left", COLOR_INK)
+	_refresh_upgrade_cards()
 	_active_tool = TOOL_ROAD
 	_last_draw_tool = TOOL_ROAD
 	_warn_time = 0.0
@@ -899,3 +948,214 @@ func _on_water(level: float) -> void:
 
 func _on_warning(_edge_id: int, _seconds_left: float) -> void:
 	_warn_time = 2.2
+
+
+func _build_upgrade_cards_ui() -> void:
+	upgrade_cards_btn = _make_styled_button("", Vector2(54, 54), 20)
+	upgrade_cards_btn.name = "UpgradeCardsButton"
+	add_child(upgrade_cards_btn)
+	upgrade_cards_btn.anchor_left = 0.0
+	upgrade_cards_btn.anchor_top = 0.0
+	upgrade_cards_btn.offset_left = 84
+	upgrade_cards_btn.offset_top = 18
+	upgrade_cards_btn.offset_right = 138
+	upgrade_cards_btn.offset_bottom = 72
+	upgrade_cards_btn.tooltip_text = "Xem các thẻ nâng cấp đã chọn"
+
+	_attach_centered_icon(upgrade_cards_btn, &"upgrade_cards", Vector2(36, 36), COLOR_INK)
+
+	var badge := PanelContainer.new()
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.anchor_left = 1.0
+	badge.anchor_right = 1.0
+	badge.anchor_top = 1.0
+	badge.anchor_bottom = 1.0
+	badge.offset_left = -22
+	badge.offset_right = 2
+	badge.offset_top = -20
+	badge.offset_bottom = 2
+	var b_style := _style_pill(COLOR_INNER, COLOR_GOLD, 9, 1)
+	b_style.shadow_size = 0
+	badge.add_theme_stylebox_override("panel", b_style)
+	upgrade_cards_btn.add_child(badge)
+
+	upgrade_count_lbl = Label.new()
+	upgrade_count_lbl.text = "0"
+	upgrade_count_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	upgrade_count_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	upgrade_count_lbl.add_theme_font_override("font", FONT_BOLD)
+	upgrade_count_lbl.add_theme_font_size_override("font_size", 11)
+	upgrade_count_lbl.add_theme_color_override("font_color", COLOR_GOLD)
+	upgrade_count_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.add_child(upgrade_count_lbl)
+
+	upgrade_cards_btn.pressed.connect(_toggle_upgrade_overlay)
+
+	upgrade_overlay = Control.new()
+	upgrade_overlay.name = "UpgradeCardsOverlay"
+	upgrade_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	upgrade_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	upgrade_overlay.visible = false
+	upgrade_overlay.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton and ev.pressed:
+			upgrade_overlay.visible = false
+	)
+	add_child(upgrade_overlay)
+
+	var dim := ColorRect.new()
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.03, 0.06, 0.10, 0.62)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	upgrade_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	upgrade_overlay.add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(760, 540)
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var p_style := _style_pill(COLOR_BG, COLOR_BORDER, 18, 2)
+	p_style.content_margin_left = 24
+	p_style.content_margin_right = 24
+	p_style.content_margin_top = 22
+	p_style.content_margin_bottom = 22
+	panel.add_theme_stylebox_override("panel", p_style)
+	center.add_child(panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 16)
+	panel.add_child(vbox)
+
+	var top_row := HBoxContainer.new()
+	vbox.add_child(top_row)
+
+	var title := Label.new()
+	title.text = "THẺ NÂNG CẤP ĐÃ CHỌN"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_font_override("font", FONT_BOLD)
+	title.add_theme_font_size_override("font_size", 24)
+	title.add_theme_color_override("font_color", COLOR_GOLD)
+	top_row.add_child(title)
+
+	var close_btn := _make_styled_button("Đóng", Vector2(92, 40), 16)
+	close_btn.pressed.connect(func() -> void:
+		upgrade_overlay.visible = false
+	)
+	top_row.add_child(close_btn)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size = Vector2(0, 260)
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(scroll)
+
+	upgrade_cards_box = VBoxContainer.new()
+	upgrade_cards_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	upgrade_cards_box.add_theme_constant_override("separation", 10)
+	scroll.add_child(upgrade_cards_box)
+
+	var detail_panel := PanelContainer.new()
+	detail_panel.custom_minimum_size = Vector2(0, 145)
+	var d_style := _style_pill(COLOR_INNER, COLOR_BORDER, 12, 1)
+	d_style.shadow_size = 0
+	d_style.content_margin_left = 18
+	d_style.content_margin_right = 18
+	d_style.content_margin_top = 14
+	d_style.content_margin_bottom = 14
+	detail_panel.add_theme_stylebox_override("panel", d_style)
+	vbox.add_child(detail_panel)
+
+	var detail_vbox := VBoxContainer.new()
+	detail_vbox.add_theme_constant_override("separation", 6)
+	detail_panel.add_child(detail_vbox)
+
+	upgrade_detail_title = Label.new()
+	upgrade_detail_title.add_theme_font_override("font", FONT_BOLD)
+	upgrade_detail_title.add_theme_font_size_override("font_size", 20)
+	upgrade_detail_title.add_theme_color_override("font_color", COLOR_CYAN)
+	detail_vbox.add_child(upgrade_detail_title)
+
+	upgrade_detail_body = Label.new()
+	upgrade_detail_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	upgrade_detail_body.add_theme_font_size_override("font_size", 18)
+	upgrade_detail_body.add_theme_color_override("font_color", COLOR_INK)
+	detail_vbox.add_child(upgrade_detail_body)
+
+
+func _toggle_upgrade_overlay() -> void:
+	if upgrade_overlay == null:
+		return
+	menu_dropdown.visible = false
+	_refresh_upgrade_cards()
+	upgrade_overlay.visible = not upgrade_overlay.visible
+
+
+func _refresh_upgrade_cards() -> void:
+	if upgrade_count_lbl == null or upgrade_cards_box == null:
+		return
+	var cards: Array = GameManager.get_chosen_cards() if GameManager.has_method("get_chosen_cards") else []
+	upgrade_count_lbl.text = str(cards.size())
+	for child in upgrade_cards_box.get_children():
+		child.queue_free()
+	if cards.is_empty():
+		var empty_lbl := Label.new()
+		empty_lbl.text = "Chưa có thẻ nâng cấp nào được chọn."
+		empty_lbl.add_theme_color_override("font_color", COLOR_MUTED)
+		empty_lbl.add_theme_font_size_override("font_size", 17)
+		upgrade_cards_box.add_child(empty_lbl)
+		upgrade_detail_title.text = "Chi tiết thẻ nâng cấp"
+		upgrade_detail_body.text = "Hãy chọn thẻ sau mỗi đợt để xem lại các nâng cấp đã nhận."
+		return
+	upgrade_detail_title.text = "Rê chuột vào một thẻ bên trên"
+	upgrade_detail_body.text = "Hiển thị đầy đủ vật phẩm, phương tiện và lượng hàng mà thẻ đó đã cộng cho bạn."
+	for i in cards.size():
+		var c: Dictionary = cards[i]
+		var wave_num := int(c.get("wave", i + 1))
+		var title_str := String(c.get("title", "Thẻ nâng cấp"))
+		var row_btn := _make_styled_button("Đợt %d  —  %s" % [wave_num, title_str], Vector2(0, 52), 18, true)
+		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		row_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var detail_text := _describe_card_rewards(c.get("rewards", []))
+		row_btn.mouse_entered.connect(func() -> void:
+			upgrade_detail_title.text = "Đợt %d: %s" % [wave_num, title_str]
+			upgrade_detail_body.text = detail_text
+		)
+		row_btn.pressed.connect(func() -> void:
+			upgrade_detail_title.text = "Đợt %d: %s" % [wave_num, title_str]
+			upgrade_detail_body.text = detail_text
+		)
+		upgrade_cards_box.add_child(row_btn)
+
+
+func _describe_card_rewards(rewards: Array) -> String:
+	var parts: PackedStringArray = PackedStringArray()
+	for item in rewards:
+		var rid := int(item.get("reward_id", -1))
+		var amt := int(item.get("amount", 0))
+		match rid:
+			Types.Reward.MORE_EDGES:
+				parts.append("• +%d Ô đường để xây thêm tuyến mới." % amt)
+			Types.Reward.EXTRA_TRUCK:
+				parts.append("• +%d Xe tải cứu hộ bổ sung vào kho." % amt)
+			Types.Reward.EXTRA_BOAT:
+				parts.append("• +%d Ca-nô cứu hộ đường thủy." % amt)
+			Types.Reward.UPGRADE_TRUCK_CAP:
+				parts.append("• Nâng cấp sức chứa Xe tải lên %d SOS mỗi chuyến." % Config.CAPACITY_UPGRADED)
+			Types.Reward.UPGRADE_BOAT_CAP:
+				parts.append("• Nâng cấp sức chứa Ca-nô lên %d SOS mỗi chuyến." % Config.CAPACITY_UPGRADED)
+			Types.Reward.TRAFFIC_LIGHT:
+				parts.append("• +%d Đèn giao thông điều phối ngã tư." % amt)
+			Types.Reward.ROUNDABOUT:
+				parts.append("• +%d Vòng xoay giữ luồng xe chạy liên tục." % amt)
+			Types.Reward.HIGHWAY:
+				parts.append("• +%d Đường cao tốc vượt sông tốc độ cao." % amt)
+			Types.Reward.FERRY:
+				parts.append("• +%d Cầu phao vượt sông cho xe bộ." % amt)
+			Types.Reward.STOCK_FOOD:
+				parts.append("• +%d Hàng lương thực vào toàn bộ các kho." % amt)
+			Types.Reward.STOCK_MEDICAL:
+				parts.append("• +%d Hàng y tế vào toàn bộ các kho." % amt)
+	return "\n".join(parts) if not parts.is_empty() else "Không có dữ liệu phần thưởng."

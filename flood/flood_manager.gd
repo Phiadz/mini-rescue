@@ -21,6 +21,7 @@ var _wave_t := 0.0    # giây đã qua của đợt
 var _from := 0.0      # mặt nước lúc bắt đầu đợt
 var _peak := 0.0      # đỉnh của đợt
 var _low := 0.0       # mặt nước cuối đợt, sau khi rút
+var _receding_wave := false  # đợt rút nước dần về 0% (chu kỳ 3 wave dâng - 3 wave rút ở endless)
 var _accum := 0.0
 var _warned := {}
 var _ground := PackedFloat32Array()  # nền để nước lan: ô sông là 0 (lòng sông)
@@ -52,6 +53,7 @@ func reset() -> void:
 	_from = 0.0
 	_peak = 0.0
 	_low = 0.0
+	_receding_wave = false
 	_accum = 0.0
 	_last_dt = 0.0
 	_warned.clear()
@@ -98,8 +100,16 @@ func start_wave(index: int) -> void:
 	if not profile.has("water_peak"):
 		return
 	_from = water_level
-	_peak = maxf(_from, float(profile.water_peak))
-	_low = _peak - Config.RECEDE_RATIO * (_peak - _from)
+	_receding_wave = bool(profile.get("flood_receding", false))
+	if _receding_wave:
+		var cycle_waves := maxi(Config.WAVES.size(), 1)
+		var pos_in_recede := index % cycle_waves
+		var steps_left := cycle_waves - pos_in_recede
+		_peak = _from
+		_low = 0.0 if steps_left <= 1 else _from * float(steps_left - 1) / float(steps_left)
+	else:
+		_peak = maxf(_from, float(profile.water_peak))
+		_low = _peak - Config.RECEDE_RATIO * (_peak - _from)
 	_wave_t = 0.0
 	_running = true
 	_warned.clear()
@@ -110,15 +120,19 @@ func stop_rising() -> void:
 	_running = false
 
 
-# Mặt nước biển sau t giây của đợt đang chạy: dâng đều tới đỉnh trong WAVE_RISE_TIME giây, rồi rút đều tới hết đợt.
+# Mặt nước biển sau t giây của đợt đang chạy: đợt rút thì hạ dần suốt đợt; đợt dâng thì lên tới đỉnh trong WAVE_RISE_TIME rồi rút một phần.
 func level_at(t: float) -> float:
+	if _receding_wave:
+		return lerpf(_from, _low, clampf(t / Config.WAVE_DURATION, 0.0, 1.0))
 	if t <= Config.WAVE_RISE_TIME:
 		return lerpf(_from, _peak, t / Config.WAVE_RISE_TIME)
 	return lerpf(_peak, _low, clampf((t - Config.WAVE_RISE_TIME) / (Config.WAVE_DURATION - Config.WAVE_RISE_TIME), 0.0, 1.0))
 
 
-# Mặt nước đang rút (nửa sau đợt).
+# Mặt nước đang rút (suốt đợt rút hoặc nửa sau đợt dâng).
 func is_receding() -> bool:
+	if _receding_wave:
+		return _running
 	return _running and _wave_t > Config.WAVE_RISE_TIME
 
 

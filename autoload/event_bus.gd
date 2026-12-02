@@ -35,6 +35,7 @@ signal wave_ended(index: int)
 signal break_started(seconds: float)
 signal reward_offered(options: Array)
 signal card_offers_ready(offers: Array)
+signal chosen_cards_changed
 signal inventory_changed(reward_id: int, available: int)
 
 # Thông báo nâng cấp sức chứa phương tiện cứu hộ

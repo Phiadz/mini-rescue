@@ -40,20 +40,29 @@ func toggle_open() -> void:
 func _build_toggle() -> void:
 	_toggle = Button.new()
 	_toggle.text = "Debug [F3]"
-	_toggle.position = Vector2(-154.0, 12.0)
-	_toggle.size = Vector2(142.0, 34.0)
-	_toggle.anchor_left = 1.0
-	_toggle.anchor_right = 1.0
+	_toggle.anchor_left = 0.0
+	_toggle.anchor_right = 0.0
+	_toggle.anchor_top = 1.0
+	_toggle.anchor_bottom = 1.0
+	_toggle.offset_left = 12.0
+	_toggle.offset_top = -46.0
+	_toggle.offset_right = 154.0
+	_toggle.offset_bottom = -12.0
 	_toggle.pressed.connect(toggle_open)
 	add_child(_toggle)
 
 
 func _build_panel() -> void:
 	_panel = PanelContainer.new()
-	_panel.position = Vector2(-PANEL_SIZE.x - 12.0, 54.0)
-	_panel.size = PANEL_SIZE
-	_panel.anchor_left = 1.0
-	_panel.anchor_right = 1.0
+	_panel.anchor_left = 0.0
+	_panel.anchor_right = 0.0
+	_panel.anchor_top = 1.0
+	_panel.anchor_bottom = 1.0
+	_panel.offset_left = 12.0
+	_panel.offset_right = 12.0 + PANEL_SIZE.x
+	_panel.offset_bottom = -54.0
+	_panel.offset_top = -54.0 - PANEL_SIZE.y
+	_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	var style := StyleBoxFlat.new()
 	style.bg_color = PANEL_BG
 	style.border_color = PANEL_BORDER

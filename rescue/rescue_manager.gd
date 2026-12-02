@@ -92,6 +92,8 @@ class Hub extends RefCounted:
 
 	# Trả về danh sách loại hàng vừa tăng để Manager phát stock_changed
 	func tick(delta: float) -> Array:
+		if Config.STOCK_REGEN <= 0.0:
+			return []
 		var changed := []
 		for s in stock:
 			if stock[s] >= Config.STOCK_MAX:
@@ -135,11 +137,12 @@ class Vehicle extends Node2D:
 	const MOTORBIKE_ICON := preload('res://assets/icons/motorbike.svg')
 	const CAR_ICON := preload('res://assets/icons/car.svg')
 	const ICON_SIZE := Vector2(21, 14)           # giữ tỉ lệ 96 × 64 của file SVG, vừa một làn của đường rộng 22 px
-	const MOTORBIKE_ICON_SIZE := Vector2(14, 9)  # xe máy: nhỏ gọn, chiếm 1/2 làn, 2 xe ngược chiều lách được
+	const MOTORBIKE_ICON_SIZE := Vector2(12, 6)  # xe máy: nhỏ gọn, 2 xe đi song song được trong cùng 1 làn 11 px
 	const CAR_ICON_SIZE := Vector2(18, 11)       # ô tô con: vừa vặn 1 làn đường, dễ tạo ùn ứ
 	const FADE_OUT_DURATION := 0.25              # thời gian mờ dần (giây) khi xe dân gặp nước ngập
 	const PARK_OFFSET := 18.0  # lúc đỗ ở kho: xe tải lệch trái, ca-nô lệch phải để không chồng nhau
 	const LANE_OFFSET := 5.5   # xe chạy lệch sang phải hướng đi, mỗi chiều một làn (đường rộng 22 px)
+	const MOTORBIKE_SUB_OFFSET := 2.7  # độ lệch 2 tiểu làn xe máy quanh tâm làn (±2.7 px)
 	const LANE_SWITCH := 0.15  # giây để đổi làn ở chỗ rẽ
 
 	var id: int
@@ -177,6 +180,7 @@ class Vehicle extends Node2D:
 	var slot := -1                # chỗ đỗ đang giữ ở bãi (xe tải) hoặc bến (ca-nô) của kho, -1: không có (ở trong kho)
 	var waypoints: Array[Vector2] = []  # điểm phải đi qua khi lùi ra hoặc đỗ vào chỗ, trước khi chạy theo đường
 	var _jam_time := 0.0
+	var _bike_slot := 1        # +1: tiểu làn ngoài, -1: tiểu làn trong (2 xe máy đi song song / vượt nhau)
 	var is_civilian := false   # xe dân của một nhà: tự ra kho lấy hàng rồi chở về nhà
 	var home_id := -1          # node nhà của xe dân
 	var fading := false        # xe dân đang mờ dần vì gặp ngập
@@ -317,9 +321,12 @@ class Vehicle extends Node2D:
 	func _update_lane(delta: float) -> void:
 		var want := Vector2.ZERO
 		if state_id != Types.VehicleState.IDLE and not RescueManager.in_lot(self) and not is_on_ferry():  # trong bãi hoặc trên phà: đi giữa lối, không lệch làn
-			want = heading.rotated(PI / 2.0) * LANE_OFFSET
+			var lateral := LANE_OFFSET
+			if type == Types.VehicleType.MOTORBIKE:
+				lateral += float(_bike_slot) * MOTORBIKE_SUB_OFFSET
+			want = heading.rotated(PI / 2.0) * lateral
 		if _lane != want:
-			_lane = _lane.move_toward(want, LANE_OFFSET * 2.0 / LANE_SWITCH * delta)
+			_lane = _lane.move_toward(want, LANE_OFFSET * 2.5 / LANE_SWITCH * delta)
 			queue_redraw()
 		if type == Types.VehicleType.BOAT and _lane != Vector2.ZERO and not RescueManager._boat_segment_open(position, position + _lane):
 			_lane = Vector2.ZERO
@@ -494,9 +501,9 @@ class Vehicle extends Node2D:
 		return path_index >= path.edge_ids.size()
 
 	func _road_turn_profile(edge: Edge, junction_id: int, next_edge: Edge, route_index := -1) -> Dictionary:
-		if type == Types.VehicleType.BOAT or edge.is_highway or edge.is_roundabout \
+		if type == Types.VehicleType.BOAT or edge.is_highway or (edge.is_roundabout and edge.curve.size() > 2) \
 				or edge.is_ferry or edge.boat_only \
-				or next_edge == null or next_edge.is_highway or next_edge.is_roundabout \
+				or next_edge == null or next_edge.is_highway or (next_edge.is_roundabout and next_edge.curve.size() > 2) \
 				or next_edge.is_ferry or next_edge.boat_only:
 			return {}
 		var index := path_index if route_index < 0 else route_index
@@ -999,6 +1006,8 @@ class VehicleFactory extends RefCounted:
 		v.type = vehicle_type
 		v.hub_id = hub
 		v.current_node = hub
+		if vehicle_type == Types.VehicleType.MOTORBIKE:
+			v._bike_slot = 1 if (vehicle_id % 2 == 0) else -1
 		if RescueManager.g().get_map_node(hub) != null:
 			v.position = RescueManager.stop_pos(hub)
 		v.set_initial_state()
@@ -1559,7 +1568,8 @@ func reset() -> void:
 
 func set_wave(index: int) -> void:
 	_wave = index
-	_spawn_timer = 0.0
+	var interval := float(Config.get_wave_profile(index + 1).get("sos_interval", 3.0))
+	_spawn_timer = maxf(0.0, interval - 1.0)
 	_spawning = true
 
 func set_spawning(enabled: bool) -> void:
@@ -1752,8 +1762,41 @@ func _on_ring(u: Vehicle, ring: int) -> bool:
 	return g().is_ring_edge(eid) and g().ring_of(u.next_node()) == ring
 
 
+func _try_motorbike_overtake(v: Vehicle, list: Array, current: Edge) -> void:
+	if v.type != Types.VehicleType.MOTORBIKE:
+		return
+	var blocked_in_slot := false
+	var other_slot_busy := false
+	var heavy_ahead := false
+	for u in list:
+		if u == v or u.is_boarded_on_ferry or (not u.is_moving() and not u.waiting_at_ferry):
+			continue
+		var other_edge: Edge = g().get_edge(u.path.edge_ids[u.path_index]) if u.is_moving() and u.path != null and u.path_index < u.path.edge_ids.size() else null
+		if current != null and current.is_highway and (other_edge == null or other_edge.id != current.id):
+			continue
+		if other_edge != null and other_edge.is_highway and (current == null or other_edge.id != current.id):
+			continue
+		var rel: Vector2 = u.position - v.position
+		if u.heading.dot(v.heading) <= 0.7 or absf(rel.cross(v.heading)) >= SAME_LANE:
+			continue
+		var along := rel.dot(v.heading)
+		var ahead: bool = along > 0.0 or (rel.length() < 1.0 and u.id < v.id)
+		if u.type != Types.VehicleType.MOTORBIKE:
+			if ahead and along < FOLLOW_GAP:
+				heavy_ahead = true
+				break
+		elif u._bike_slot == v._bike_slot:
+			if ahead and along < FOLLOW_GAP:
+				blocked_in_slot = true
+		elif along > -STOP_GAP * 0.6 and along < FOLLOW_GAP:
+			other_slot_busy = true
+	if blocked_in_slot and not heavy_ahead and not other_slot_busy:
+		v._bike_slot = -v._bike_slot
+
+
 # Hệ số tốc độ do kẹt xe (1 = chạy bình thường, 0 = dừng chờ), chỉ dùng khoảng cách:
 # - bám đuôi: xe phía trước cùng hướng, cùng làn, cách dưới FOLLOW_GAP thì chậm, dưới STOP_GAP thì dừng;
+#   xe máy có 2 tiểu làn trong cùng một làn để đi song song hoặc vượt xe máy khác, nhưng vẫn phải đi sau ô tô/xe tải;
 # - nút giao (junction_kind của nút sắp tới), xét khi xe sắp vào (cách tâm từ JUNCTION_RADIUS tới JUNCTION_APPROACH):
 #   - nhường theo khoảng cách: nhường xe đang ở trong nút, hoặc xe từ nhánh cắt ngang ở gần nút hơn;
 #     bằng nhau thì xe có mã nhỏ hơn đi trước, nên hai xe không cùng nhường nhau;
@@ -1768,6 +1811,8 @@ func congestion_factor(v: Vehicle, others: Array = [], brake_ahead := false) -> 
 		return 1.0
 	var list: Array = others if not others.is_empty() else _nearby(v.position)
 	var current: Edge = g().get_edge(v.path.edge_ids[v.path_index])
+	if brake_ahead:
+		_try_motorbike_overtake(v, list, current)
 	var f := 1.0
 	var nxt := v.next_node()
 	var kind := junction_kind(nxt) if nxt != -1 else JUNCTION_NONE
@@ -1809,7 +1854,8 @@ func congestion_factor(v: Vehicle, others: Array = [], brake_ahead := false) -> 
 		var rel: Vector2 = u.position - v.position
 		var along := rel.dot(v.heading)
 		var ahead: bool = along > 0.0 or (rel.length() < 1.0 and u.id < v.id)  # cùng chỗ (vừa rời kho): xe mã nhỏ đi trước
-		if ahead and u.heading.dot(v.heading) > 0.7 and absf(rel.cross(v.heading)) < SAME_LANE:
+		var same_sub_lane: bool = not (v.type == Types.VehicleType.MOTORBIKE and u.type == Types.VehicleType.MOTORBIKE and v._bike_slot != u._bike_slot)
+		if ahead and same_sub_lane and u.heading.dot(v.heading) > 0.7 and absf(rel.cross(v.heading)) < SAME_LANE:
 			if brake_ahead:
 				v.traffic_stop_distance = minf(v.traffic_stop_distance, maxf(0.0, along - STOP_GAP))
 			elif along < STOP_GAP:
@@ -2676,6 +2722,15 @@ func refund(hub_id: int, supply: int) -> void:
 	var h: Hub = _hubs[hub_id]
 	h.stock[supply] = mini(h.stock[supply] + 1, Config.STOCK_MAX)
 	EventBus.stock_changed.emit(hub_id, supply, h.stock[supply])
+
+
+func add_stock_to_hubs(supply: int, amount: int) -> void:
+	if amount <= 0:
+		return
+	for hid in _hubs:
+		var h: Hub = _hubs[hid]
+		h.stock[supply] = mini(int(h.stock.get(supply, 0)) + amount, Config.STOCK_MAX)
+		EventBus.stock_changed.emit(hid, supply, h.stock[supply])
 
 # Một xe giao xong 1 phần. Đủ số phần thì SOS được cứu (E cộng điểm, C chỉ phát tín hiệu); điểm nhân theo số phần.
 func complete_request(req: SosRequest, v: Vehicle = null) -> void:

@@ -84,7 +84,8 @@ func _draw() -> void:
 			var m := a.lerp(corner, 0.5)
 			var arrow_color := ARROW_COLOR
 			if not retiring:
-				var edge = GraphManager.get_edge(r.edges[k])
+				var edge_id: int = r.arrow_edges[k] if r.has("arrow_edges") else r.edges[k]
+				var edge = GraphManager.get_edge(edge_id)
 				if edge != null:
 					match edge.state:
 						Types.EdgeState.SHALLOW:

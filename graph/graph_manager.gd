@@ -368,9 +368,12 @@ func extend_road(from_id: int, cell: Vector2i) -> int:
 		_roads += 1
 		_link_road_to_water(to_id)
 		created = true
+	var corner_attached := _attach_roundabout_corners_for_node(to_id)
 	if from_id != -1 and from_id != to_id and add_edge(from_id, to_id) != -1:
 		return to_id
-	if created:
+	if created or corner_attached:
+		if corner_attached:
+			_refresh_segments()
 		EventBus.edge_budget_changed.emit(_roads, _limit)
 		EventBus.road_changed.emit()
 	return to_id
@@ -412,6 +415,7 @@ func _remove_road(cell: Vector2i) -> bool:
 		_remove_roundabout(center)
 		if not original or center_created:
 			return true
+	_detach_roundabout_corners_for_node(id)
 	var keep_highway_anchor: bool = not _highway_adj.get(id, []).is_empty()
 	if keep_highway_anchor:
 		_highway_anchor_cells[cell] = true
@@ -786,16 +790,27 @@ func _detect_rings() -> void:
 	for junction_id in _placed_rings:
 		var ring: Dictionary = _placed_rings[junction_id]
 		var idx := _rings.size()
+		var arrow_edges: Array = []
+		for side in ring.side_edges:
+			arrow_edges.append(side[0])
 		_rings.append({
 			junction_id = junction_id,
 			center = ring.center,
 			size = 2,
 			nodes = ring.nodes,
 			edges = ring.edges,
+			arrow_edges = arrow_edges,
 		})
-		for i in ring.nodes.size():
-			_ring_of[ring.nodes[i]] = idx
-			_ring_from[ring.edges[i]] = ring.nodes[i]
+		for id in ring.nodes:
+			_ring_of[id] = idx
+		for cid in ring.corners:
+			if cid != -1:
+				_ring_of[cid] = idx
+		for i in ring.side_edges.size():
+			var from_id: int = ring.nodes[i]
+			for eid in ring.side_edges[i]:
+				_ring_from[eid] = from_id
+				from_id = _edges[eid].other_end(from_id)
 
 
 func _edge_between(a: int, b: int) -> int:
@@ -865,8 +880,12 @@ func add_edge(a: int, b: int) -> int:
 	var cell_b := cell_of(_nodes[b].pos)
 	if not _can_connect_ring_cells(cell_a, cell_b):
 		return -1
+	var corner_attached := _attach_roundabout_corners_for_node(a) or _attach_roundabout_corners_for_node(b)
 	for eid in _adj[a]:
 		if _edges[eid].other_end(a) == b:
+			if corner_attached:
+				_refresh_segments()
+				EventBus.road_changed.emit()
 			return -1                       # đã có cạnh giữa hai node
 	var id := _insert_road_edge(a, b)
 	_turn_driveway(a, b)
@@ -919,6 +938,109 @@ func _insert_roundabout_edge(a: int, b: int, center: Vector2) -> int:
 	for i in range(1, edge.curve.size()):
 		edge.length += edge.curve[i - 1].distance_to(edge.curve[i])
 	return edge_id
+
+
+func _insert_roundabout_straight_edge(a: int, b: int) -> int:
+	var edge_id := _insert_road_edge(a, b)
+	var edge := get_edge(edge_id)
+	edge.is_roundabout = true
+	edge.curve = PackedVector2Array([_nodes[a].pos, _nodes[b].pos])
+	return edge_id
+
+
+func _roundabout_corner_cell(center: Vector2i, side: int) -> Vector2i:
+	const CORNERS := [Vector2i(1, -1), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(-1, -1)]
+	return center + CORNERS[side]
+
+
+func _rebuild_ring_edges(ring: Dictionary) -> void:
+	ring.edges.clear()
+	for side in ring.side_edges:
+		for eid in side:
+			ring.edges.append(eid)
+
+
+func _attach_roundabout_corners_for_node(node_id: int) -> bool:
+	if node_id == -1 or not _nodes.has(node_id) or _nodes[node_id].kind != Types.NodeKind.ROAD:
+		return false
+	var cell := cell_of(_nodes[node_id].pos)
+	if _ring_footprint.has(cell) or _retiring_roads.has(node_id) or _point_cells.has(cell) \
+			or _lot_cells.has(cell) or _gate_cells.has(cell) or _ferry_dock_cells.has(cell):
+		return false
+	var attached := false
+	for junction_id in _placed_rings:
+		var ring: Dictionary = _placed_rings[junction_id]
+		var center: Vector2i = ring.center_cell
+		for side in 4:
+			if _roundabout_corner_cell(center, side) == cell and ring.corners[side] != node_id:
+				if _splice_roundabout_corner(junction_id, side, node_id):
+					attached = true
+	return attached
+
+
+func _splice_roundabout_corner(junction_id: int, side: int, corner_id: int) -> bool:
+	if not _placed_rings.has(junction_id):
+		return false
+	var ring: Dictionary = _placed_rings[junction_id]
+	if ring.corners[side] == corner_id:
+		return false
+	var a: int = ring.nodes[side]
+	var b: int = ring.nodes[(side + 1) % ring.nodes.size()]
+	var removed_plain: Array[int] = []
+	for neighbor in [a, b]:
+		for eid in _adj.get(corner_id, []).duplicate():
+			var edge: Edge = _edges.get(eid)
+			if edge == null or edge.pending_removal or edge.suspended or is_ring_edge(eid):
+				continue
+			if edge.other_end(corner_id) == neighbor:
+				if not _mark_edge_retiring(eid):
+					_unlink(eid, false)
+					removed_plain.append(eid)
+	var old_eid: int = ring.side_edges[side][0]
+	var unlinked_old := false
+	if not _mark_edge_retiring(old_eid):
+		_unlink(old_eid, false)
+		unlinked_old = true
+	var e1 := _insert_roundabout_straight_edge(a, corner_id)
+	var e2 := _insert_roundabout_straight_edge(corner_id, b)
+	ring.corners[side] = corner_id
+	ring.side_edges[side] = [e1, e2]
+	_rebuild_ring_edges(ring)
+	if _traffic_lights.erase(corner_id):
+		_refund_item(ITEM_TRAFFIC_LIGHT)
+	for eid in removed_plain:
+		EventBus.edge_removed.emit(eid)
+	if unlinked_old:
+		EventBus.edge_removed.emit(old_eid)
+	EventBus.edge_added.emit(e1)
+	EventBus.edge_added.emit(e2)
+	return true
+
+
+func _detach_roundabout_corners_for_node(node_id: int) -> void:
+	for junction_id in _placed_rings:
+		var ring: Dictionary = _placed_rings[junction_id]
+		for side in 4:
+			if ring.corners[side] == node_id:
+				_unsplice_roundabout_corner(junction_id, side)
+
+
+func _unsplice_roundabout_corner(junction_id: int, side: int) -> void:
+	var ring: Dictionary = _placed_rings[junction_id]
+	var removed_edges: Array[int] = []
+	for eid in ring.side_edges[side]:
+		if not _mark_edge_retiring(eid):
+			_unlink(eid, false)
+			removed_edges.append(eid)
+	var a: int = ring.nodes[side]
+	var b: int = ring.nodes[(side + 1) % ring.nodes.size()]
+	var restored := _insert_roundabout_edge(a, b, ring.center)
+	ring.corners[side] = -1
+	ring.side_edges[side] = [restored]
+	_rebuild_ring_edges(ring)
+	for eid in removed_edges:
+		EventBus.edge_removed.emit(eid)
+	EventBus.edge_added.emit(restored)
 
 
 func remove_edge(edge_id: int) -> void:
@@ -1262,7 +1384,10 @@ func _commit_roundabout_at(center: Vector2i) -> int:
 	var cells := get_roundabout_cells(center)
 	var ring := {
 		center = cell_center(center),
+		center_cell = center,
 		nodes = [],
+		corners = [-1, -1, -1, -1],
+		side_edges = [],
 		edges = [],
 		created = [],
 		original = _adj[junction_id].duplicate(),
@@ -1279,9 +1404,18 @@ func _commit_roundabout_at(center: Vector2i) -> int:
 		get_edge(eid).suspended = true
 	_ring_footprint[center] = junction_id
 	for i in ring.nodes.size():
-		ring.edges.append(_insert_roundabout_edge(
-				ring.nodes[i], ring.nodes[(i + 1) % ring.nodes.size()], ring.center))
+		var eid := _insert_roundabout_edge(
+				ring.nodes[i], ring.nodes[(i + 1) % ring.nodes.size()], ring.center)
+		ring.side_edges.append([eid])
+		ring.edges.append(eid)
 	_placed_rings[junction_id] = ring
+	for i in ring.nodes.size():
+		var corner_cell := _roundabout_corner_cell(center, i)
+		var cid := road_at(corner_cell)
+		if cid != -1 and not _retiring_roads.has(cid) and not _point_cells.has(corner_cell) \
+				and not _lot_cells.has(corner_cell) and not _gate_cells.has(corner_cell) \
+				and not _ferry_dock_cells.has(corner_cell):
+			_splice_roundabout_corner(junction_id, i, cid)
 	_refresh_segments()
 	RescueManager.remap_roundabout_vehicles([junction_id], ring.nodes)
 	for eid in ring.original:
@@ -1324,9 +1458,19 @@ func _remove_roundabout(junction_id: int) -> bool:
 	for edge_id in ring.edges:
 		candidate_edges[edge_id] = true
 	_placed_rings.erase(junction_id)
+	var ring_holders := {}
+	if has_node("/root/RescueManager"):
+		for eid in ring.edges:
+			for vehicle_id in RescueManager.active_trip_vehicle_ids_for_edge(eid):
+				ring_holders[vehicle_id] = true
 	var removed_ring_edges: Array[int] = []
 	for eid in ring.edges:
-		if not _mark_edge_retiring(eid):
+		if not ring_holders.is_empty():
+			_retiring_edge_holders[eid] = ring_holders.duplicate()
+			_edges[eid].pending_removal = true
+			_edges[eid].segment = -1
+			_retiring_edges[eid] = true
+		else:
 			_unlink(eid, false)
 			removed_ring_edges.append(eid)
 	for eid in ring.original:

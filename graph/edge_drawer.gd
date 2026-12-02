@@ -237,8 +237,14 @@ func _on_key(key: InputEventKey) -> void:
 		return
 	if key.keycode == KEY_1:
 		EventBus.active_tool_changed.emit(Types.ToolId.ROAD)
-	elif key.keycode == KEY_2 and GameManager.get_inventory(Types.Reward.FERRY) > 0:
+	elif key.keycode == KEY_2 and GameManager.get_inventory(Types.Reward.HIGHWAY) > 0:
+		EventBus.active_tool_changed.emit(Types.ToolId.HIGHWAY)
+	elif key.keycode == KEY_3 and GameManager.get_inventory(Types.Reward.FERRY) > 0:
 		EventBus.active_tool_changed.emit(Types.ToolId.FERRY)
+	elif key.keycode == KEY_4 and GameManager.get_inventory(Types.Reward.ROUNDABOUT) > 0:
+		EventBus.active_tool_changed.emit(Types.ToolId.ROUNDABOUT)
+	elif key.keycode == KEY_5 and GameManager.get_inventory(Types.Reward.TRAFFIC_LIGHT) > 0:
+		EventBus.active_tool_changed.emit(Types.ToolId.TRAFFIC_LIGHT)
 	elif key.keycode == KEY_ESCAPE and (_painting or _erasing or active_tool != Types.ToolId.ROAD):
 		var pending := _start_cell != NO_CELL or _painting or _erasing
 		_cancel()

@@ -23,6 +23,7 @@ func _run() -> void:
 	GraphManager.load_map(FIXTURE_MAP)
 	EventBus.game_started.emit()
 	_test_follow()
+	_test_motorbike_lanes()
 	_test_junction()
 	_test_ring()
 	_test_light()
@@ -104,6 +105,53 @@ func _test_follow() -> void:
 	queued.dest = t.j
 	queued.request = RescueManager.SosRequest.new()
 	_check(RescueManager.congestion_factor(queued, [queued, unloading]) == 0.0, 'xe tới cùng SOS chờ xe trước dỡ hàng xong')
+
+
+func _test_motorbike_lanes() -> void:
+	print('\n== Xe máy 2 xe/làn, vượt nhau, đi sau ô tô/xe tải')
+	var t := _t_junction()
+	var start: Vector2 = GraphManager.get_map_node(t.w).pos
+	var bike_a = _car(50, start, t.w, t.j)
+	bike_a.type = Types.VehicleType.MOTORBIKE
+	bike_a._bike_slot = 1
+	var bike_b = _car(51, start + Vector2(12, 0), t.w, t.j)
+	bike_b.type = Types.VehicleType.MOTORBIKE
+	bike_b._bike_slot = -1
+	_check(RescueManager.congestion_factor(bike_a, [bike_a, bike_b]) == 1.0,
+			'2 xe máy khác tiểu làn đi song song không cản nhau')
+
+	var bike_c = _car(52, start, t.w, t.j)
+	bike_c.type = Types.VehicleType.MOTORBIKE
+	bike_c._bike_slot = 1
+	var bike_slow = _car(53, start + Vector2(18, 0), t.w, t.j)
+	bike_slow.type = Types.VehicleType.MOTORBIKE
+	bike_slow._bike_slot = 1
+	var pass_factor := RescueManager.congestion_factor(bike_c, [bike_c, bike_slow], true)
+	_check(bike_c._bike_slot == -1 and pass_factor == 1.0 and bike_c.traffic_stop_distance == INF,
+			'xe máy tự chuyển tiểu làn để vượt xe máy phía trước')
+
+	var bike_d = _car(54, start, t.w, t.j)
+	bike_d.type = Types.VehicleType.MOTORBIKE
+	bike_d._bike_slot = 1
+	var car_front = _car(55, start + Vector2(18, 0), t.w, t.j)
+	car_front.type = Types.VehicleType.CAR
+	var behind_car := RescueManager.congestion_factor(bike_d, [bike_d, car_front], true)
+	_check(bike_d._bike_slot == 1 and bike_d.traffic_stop_distance < INF and RescueManager.congestion_factor(bike_d, [bike_d, car_front]) == 0.0,
+			'xe máy gặp ô tô phía trước không vượt mà phải đi đằng sau (%s)' % behind_car)
+
+	var bike_e = _car(56, start, t.w, t.j)
+	bike_e.type = Types.VehicleType.MOTORBIKE
+	bike_e._bike_slot = 1
+	var bike_left = _car(57, start + Vector2(18, 0), t.w, t.j)
+	bike_left.type = Types.VehicleType.MOTORBIKE
+	bike_left._bike_slot = -1
+	var bike_right = _car(58, start + Vector2(18, 0), t.w, t.j)
+	bike_right._bike_slot = 1
+	bike_right.type = Types.VehicleType.MOTORBIKE
+	_check(RescueManager.congestion_factor(bike_e, [bike_e, bike_left, bike_right], true) <= RescueManager.FOLLOW_SLOW
+			and bike_e.traffic_stop_distance < INF
+			and RescueManager.congestion_factor(bike_e, [bike_e, bike_left, bike_right]) == 0.0,
+			'2 tiểu làn đều có xe máy phía trước: xe máy thứ 3 xếp sau')
 
 
 # Ngã ba đường tự thành vòng xoay: xe sắp vào chỉ nhường xe đang ở trong vòng, không còn luật ai gần hơn đi trước.
@@ -287,6 +335,21 @@ func _test_ring() -> void:
 			'đường mới nối được vào hai cạnh bùng binh đã đặt')
 	_check(RescueManager.junction_kind(west_port) == RescueManager.JUNCTION_RING,
 			'bùng binh đặt trống vẫn áp dụng luật đi vòng')
+	var corner_out := GraphManager.extend_road(-1, empty_center + Vector2i(2, 1))
+	var corner_port := GraphManager.extend_road(corner_out, empty_center + Vector2i(1, 1))
+	var west_out := GraphManager.road_at(empty_center + Vector2i(-2, 0))
+	var south_port := GraphManager.road_at(empty_center + Vector2i(0, 1))
+	var to_corner := GraphManager.find_path(west_out, corner_out, Types.VehicleType.CAR)
+	var from_corner := GraphManager.find_path(corner_out, west_out, Types.VehicleType.CAR)
+	_check(corner_port != -1 and RescueManager.junction_kind(corner_port) == RescueManager.JUNCTION_RING
+			and to_corner.found and from_corner.found
+			and to_corner.node_ids.has(east_port) and from_corner.node_ids.has(south_port)
+			and not from_corner.node_ids.has(east_port),
+			'đường nối vào ô góc bùng binh đi một chiều đúng vòng xoay')
+	_check(GraphManager.remove_road(empty_center + Vector2i(1, 1))
+			and not GraphManager.find_path(west_out, corner_out, Types.VehicleType.CAR).found
+			and GraphManager.get_rings().size() == 1,
+			'xóa ô góc bùng binh khôi phục cạnh cong mà không xóa bùng binh')
 	_check(GraphManager.remove_roundabout(center_id), 'xóa bùng binh đặt trên ô trống thành công')
 	_check(GraphManager.get_map_node(center_id) == null, 'xóa bùng binh dọn ô giữa tạm')
 
