@@ -7,6 +7,7 @@ extends Node
 const SPEED := 10.0  # Engine.time_scale
 const MAX_FRAMES := 20000
 const STATS_KEYS := ['score', 'saved', 'failed', 'time_survived', 'wave_reached', 'stars']
+const SOS_MARKER_SCRIPT = preload('res://ui/sos_marker.gd')
 
 var _events: Array = []  # [tên tín hiệu, tham số...] theo thứ tự phát
 var _passed := 0
@@ -24,6 +25,7 @@ func _run() -> void:
 	_listen()
 	Engine.time_scale = SPEED
 	_test_menu()
+	_test_sos_blink_urgency()
 	_test_endless_profiles_and_card_scaling()
 	await _test_card_draft_and_inventory()
 	await _test_endless_milestone_win()
@@ -47,34 +49,54 @@ func _test_menu() -> void:
 	_check(GameManager.get_failed_count() == 0, 'SOS thất bại ở MENU không được tính')
 
 
+func _test_sos_blink_urgency() -> void:
+	var marker = SOS_MARKER_SCRIPT.new()
+	marker.setup(1, Types.SupplyType.FOOD, 50.0)
+	var fresh_frequency: float = marker._blink_frequency()
+	marker.time_left = 10.0
+	var urgent_frequency: float = marker._blink_frequency()
+	marker.time_left = 0.0
+	var critical_frequency: float = marker._blink_frequency()
+	_check(urgent_frequency > fresh_frequency and critical_frequency > urgent_frequency,
+			"biểu tượng SOS nhấp nháy nhanh hơn khi thời gian còn ít")
+	marker.free()
+
+
 func _test_endless_profiles_and_card_scaling() -> void:
 	print('\n== Endless profile & Card scaling (deterministic seed)')
 	for i in 3:
 		var p: Dictionary = Config.get_wave_profile(i + 1)
 		_check(is_equal_approx(float(p.water_peak), float(Config.WAVES[i].water_peak))
-				and is_equal_approx(float(p.sos_interval), float(Config.WAVES[i].sos_interval)),
-				'wave %d giữ nguyên Config.WAVES[%d]' % [i + 1, i])
+				and is_equal_approx(float(p.sos_interval), float(Config.WAVES[i].sos_interval))
+				and is_equal_approx(float(p.deadline_food), Config.SOS_DEADLINE)
+				and is_equal_approx(float(p.deadline_medical), Config.SOS_DEADLINE),
+				'wave %d giữ profile và hạn SOS cố định' % [i + 1])
 
 	var p4: Dictionary = Config.get_wave_profile(4)
 	_check(is_equal_approx(float(p4.water_peak), 90.0) and is_equal_approx(float(p4.sos_interval), 3.5)
-			and int(p4.sos_max) == 11 and is_equal_approx(float(p4.house_interval), 4.75)
-			and is_equal_approx(float(p4.deadline_food), 26.0) and is_equal_approx(float(p4.deadline_medical), 20.0),
+			and int(p4.sos_max) == 11 and is_equal_approx(float(p4.house_interval), 4.75),
 			'wave 4 (tier 1): đúng công thức endless')
+	_check(is_equal_approx(float(p4.deadline_food), Config.SOS_DEADLINE)
+			and is_equal_approx(float(p4.deadline_medical), Config.SOS_DEADLINE),
+			'wave 4: hạn SOS vẫn cố định')
 	var p6: Dictionary = Config.get_wave_profile(6)
 	_check(is_equal_approx(float(p6.sos_interval), 3.2) and int(p6.sos_max) == 12
 			and is_equal_approx(float(p6.house_interval), 4.5)
-			and is_equal_approx(float(p6.deadline_food), 25.0) and is_equal_approx(float(p6.deadline_medical), 19.0),
+			and is_equal_approx(float(p6.deadline_food), Config.SOS_DEADLINE)
+			and is_equal_approx(float(p6.deadline_medical), Config.SOS_DEADLINE),
 			'wave 6 (tier 2): đúng công thức endless')
 	var p8: Dictionary = Config.get_wave_profile(8)
 	_check(is_equal_approx(float(p8.sos_interval), 2.9) and int(p8.sos_max) == 13
 			and is_equal_approx(float(p8.house_interval), 4.25)
-			and is_equal_approx(float(p8.deadline_food), 24.0) and is_equal_approx(float(p8.deadline_medical), 18.0),
+			and is_equal_approx(float(p8.deadline_food), Config.SOS_DEADLINE)
+			and is_equal_approx(float(p8.deadline_medical), Config.SOS_DEADLINE),
 			'wave 8 (tier 3): đúng công thức endless')
 	var p18: Dictionary = Config.get_wave_profile(18)
 	_check(is_equal_approx(float(p18.sos_interval), 2.0) and int(p18.sos_max) == 16
 			and is_equal_approx(float(p18.house_interval), 3.0)
-			and is_equal_approx(float(p18.deadline_food), 19.0) and is_equal_approx(float(p18.deadline_medical), 14.0),
-			'wave 18 (tier 8): đạt giới hạn min/max')
+			and is_equal_approx(float(p18.deadline_food), Config.SOS_DEADLINE)
+			and is_equal_approx(float(p18.deadline_medical), Config.SOS_DEADLINE),
+			'wave 18 (tier 8): deadline vẫn cố định')
 
 	GameManager.set_card_seed(424242)
 	GameManager.truck_capacity = 1
@@ -180,15 +202,36 @@ func _test_lose_before_milestone() -> void:
 	_events.clear()
 	GameManager.grant_reward(Types.Reward.UPGRADE_TRUCK_CAP, 1)
 	GameManager.grant_reward(Types.Reward.HIGHWAY, 3)
-	GameManager.restart()
+	var ui_before := get_tree().root.find_child("UIRoot", true, false)
+	_check(ui_before != null, 'có UIRoot để kiểm tra nút chơi lại')
+	if ui_before != null:
+		ui_before.call("_restart")
+	else:
+		GameManager.restart()
 	await _wait_state(Types.GameState.CARD_DRAFT)
+	await get_tree().process_frame
+	var restart_offers: Array = GameManager.get_card_offers()
 	_check(GameManager.get_score() == 0 and GameManager.get_failed_count() == 0
 			and GameManager.get_current_wave() == 0 and not GameManager.is_milestone_cleared()
 			and GameManager.truck_capacity == 1 and GameManager.boat_capacity == 1
 			and GameManager.get_inventory(Types.Reward.HIGHWAY) == 0
-			and GameManager.get_inventory(Types.Reward.FERRY) == Config.START_FERRIES,
-			'restart đặt lại toàn bộ điểm, mốc, capacity và inventory')
-	GameManager.choose_card(GameManager.get_card_offers()[0].id)
+			and GameManager.get_inventory(Types.Reward.FERRY) == Config.START_FERRIES
+			and restart_offers.size() == Config.CARD_CHOICES_COUNT
+			and GameManager._awaiting_choice,
+			'restart đặt lại ván và tạo draft 4 thẻ mới có thể chọn')
+	var ui_after := get_tree().root.find_child("UIRoot", true, false)
+	if ui_after != null:
+		var reward_popup = ui_after.get("reward")
+		var card_buttons: Array = reward_popup.call("get_card_buttons") if reward_popup != null else []
+		_check(ui_after.get("current_view") == "reward" and card_buttons.size() == Config.CARD_CHOICES_COUNT
+				and not reward_popup.call("is_locked"),
+				"restart từ màn hình kết thúc hiển thị lại 4 thẻ chưa chọn")
+	else:
+		_check(false, "UIRoot mới có sau khi restart")
+	var bgm := AudioManager._bgm_player
+	_check(bgm.playing and bgm.stream != null and bgm.stream.resource_name == "game_bgm",
+			"restart từ màn hình kết thúc phát lại nhạc nền trong game")
+	GameManager.choose_card(restart_offers[0].id)
 	for i in Config.MAX_FAILED:
 		_fake_fail()
 	_check(GameManager.state == Types.GameState.LOST and get_tree().paused,
@@ -208,6 +251,42 @@ func _test_pause() -> void:
 	GameManager.pause_game()
 	_check(GameManager.state == Types.GameState.PAUSED and get_tree().paused,
 			'pause_game: PAUSED và cây scene dừng')
+	var scene := get_tree().current_scene
+	var drawer := scene.find_child("EdgeDrawer", true, false)
+	var camera_view := scene.find_child("StageView", true, false)
+	_check(drawer != null and drawer.process_mode == Node.PROCESS_MODE_ALWAYS
+			and drawer.call("_in_round"), "EdgeDrawer vẫn nhận thao tác khi pause")
+	_check(camera_view != null and camera_view.process_mode == Node.PROCESS_MODE_ALWAYS
+			and camera_view.call("_in_round"), "camera vẫn được điều khiển khi pause")
+	if drawer != null:
+		var free_cell := Vector2i(-1, -1)
+		for y in Config.GRID_ROWS:
+			for x in Config.GRID_COLS:
+				var cell := Vector2i(x, y)
+				if GraphManager.road_at(cell) == -1 and not GraphManager._point_cells.has(cell) \
+						and not GraphManager._lot_cells.has(cell) and not GraphManager.cell_is_water(cell) \
+						and not GraphManager._ring_footprint.has(cell) \
+						and GameManager.is_in_play(GraphManager.cell_center(cell)):
+					free_cell = cell
+					break
+			if free_cell.x >= 0:
+				break
+		if free_cell.x >= 0:
+			var click := InputEventMouseButton.new()
+			click.button_index = MOUSE_BUTTON_LEFT
+			click.pressed = true
+			click.position = get_viewport().get_canvas_transform() * GraphManager.cell_center(free_cell)
+			drawer.call("_unhandled_input", click)
+			var created_while_paused := GraphManager.road_at(free_cell) != -1
+			var release := InputEventMouseButton.new()
+			release.button_index = MOUSE_BUTTON_LEFT
+			release.pressed = false
+			drawer.call("_input", release)
+			_check(created_while_paused, "vẽ được ô đường bằng thao tác chuột khi pause")
+			if created_while_paused:
+				GraphManager.remove_road(free_cell)
+		else:
+			_check(false, "tìm được ô trống trong vùng chơi để thử vẽ khi pause")
 	var t := GameManager.get_time_survived()
 	await _wait_frames(120)
 	_check(is_equal_approx(GameManager.get_time_survived(), t), 'đồng hồ đứng yên khi tạm dừng')

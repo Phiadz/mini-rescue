@@ -19,7 +19,7 @@ var start_button: Button
 
 const ITEMS := [
 	["Kéo để xây đường", "Giữ chuột trái và kéo qua từng ô để tô đường; chuột phải để xóa ô."],
-	["SOS (yêu cầu cứu hộ)", "Lương thực: hình tròn. Y tế: dấu cộng trắng."],
+	["SOS (yêu cầu cứu hộ)", "Lương thực: biểu tượng dao nĩa. Y tế: dấu cộng trắng."],
 	["Nước lũ làm ngập đường", "Đường khô chuyển sang ngập nhẹ, rồi ngập sâu khi nước dâng."],
 	["Ca-nô đi đường ngập sâu", "Ca-nô đi được đường ngập nhẹ và sâu; không đi đường khô."],
 	["Ưu tiên yêu cầu SOS", "Bấm vào SOS đang chờ để ưu tiên, tối đa 2 yêu cầu cùng lúc."],
@@ -79,7 +79,7 @@ func _line(parent: Control, x: float, y: float, length: float, color: Color, dot
 		p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 func _tag(parent: Control, text: String, x: float, y: float, width: float, color: Color = Style.MUTED) -> void:
-	var l := Style.text(parent, text, x, y, width, 19, 13, color, true)
+	var l := Style.text(parent, SettingsManager.text(text), x, y, width, 19, 13, color, true)
 	l.clip_text = true
 
 func _art(parent: Control, index: int) -> void:
@@ -125,8 +125,8 @@ func _refresh() -> void:
 	for i in range(4):
 		var idx := page * 4 + i
 		badges[i].text = str(idx + 1)
-		headings[i].text = ITEMS[idx][0]
-		descriptions[i].text = ITEMS[idx][1]
+		headings[i].text = SettingsManager.text(ITEMS[idx][0])
+		descriptions[i].text = SettingsManager.text(ITEMS[idx][1])
 		for child in visuals[i].get_children():
 			child.free()
 		_art(visuals[i], idx)

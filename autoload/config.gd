@@ -19,7 +19,7 @@ const CAR_SPEED := 160.0
 
 const HIGHWAY_SPEED_FACTOR := 1.5
 # Pixels per second squared, indexed by Types.VehicleType in enum order.
-const ACCELERATION := [95.0, 65.0, 170.0, 120.0]
+const ACCELERATION := [95.0, 95.0, 170.0, 120.0]
 const BRAKING := [290.0, 210.0, 380.0, 340.0]
 
 # --- Lũ ---
@@ -48,6 +48,7 @@ const WAVE_RISE_TIME := 80.0
 const RECEDE_RATIO := 0.6
 const BREAK_DURATION := 15.0
 const MAX_FAILED := 3
+const SOS_DEADLINE := 50.0
 
 # --- Endless & Card Draft ---
 const START_FERRIES := 1
@@ -62,11 +63,6 @@ const ENDLESS_HOUSE_INTERVAL_BASE := 5.0
 const ENDLESS_HOUSE_INTERVAL_STEP := 0.25
 const ENDLESS_HOUSE_INTERVAL_MIN := 3.0
 const ENDLESS_FOOD_RATIO := 0.55
-const ENDLESS_DEADLINE_FOOD_BASE := 27.0
-const ENDLESS_DEADLINE_FOOD_MIN := 18.0
-const ENDLESS_DEADLINE_MEDICAL_BASE := 21.0
-const ENDLESS_DEADLINE_MEDICAL_MIN := 14.0
-
 const CARD_INFRA_WEIGHT_STEP := 0.15
 const CARD_INFRA_WEIGHT_MAX_MULT := 2.0
 const CARD_AMOUNT_SCALE_MAX := 3
@@ -194,9 +190,9 @@ const SPEED_FACTOR := {
 # sos_units: số phần hàng mỗi SOS cần; mỗi xe chở 1 phần. Mỗi nhà chỉ cần 1 xe (góp ý của Lộc: một xe tải đủ cho một nhà).
 # house_interval: bản đồ có cổng thì cứ chừng ấy giây lại mọc thêm một nhà quanh một khu đã mở.
 const WAVES := [
-	{water_peak = 25.0, sos_interval = 7.0, sos_max = 6, sos_units = 1, house_interval = 9.0, food_ratio = 0.70, deadline_food = 40.0, deadline_medical = 30.0},
-	{water_peak = 45.0, sos_interval = 5.0, sos_max = 8, sos_units = 1, house_interval = 7.0, food_ratio = 0.60, deadline_food = 35.0, deadline_medical = 27.0},
-	{water_peak = 65.0, sos_interval = 3.8, sos_max = 10, sos_units = 1, house_interval = 5.0, food_ratio = 0.55, deadline_food = 27.0, deadline_medical = 21.0},
+	{water_peak = 25.0, sos_interval = 7.0, sos_max = 6, sos_units = 1, house_interval = 9.0, food_ratio = 0.70, deadline_food = SOS_DEADLINE, deadline_medical = SOS_DEADLINE},
+	{water_peak = 45.0, sos_interval = 5.0, sos_max = 8, sos_units = 1, house_interval = 7.0, food_ratio = 0.60, deadline_food = SOS_DEADLINE, deadline_medical = SOS_DEADLINE},
+	{water_peak = 65.0, sos_interval = 3.8, sos_max = 10, sos_units = 1, house_interval = 5.0, food_ratio = 0.55, deadline_food = SOS_DEADLINE, deadline_medical = SOS_DEADLINE},
 ]
 
 # Nhà mọc dần: mỗi khu (điểm có tên) có tối đa HOUSE_MAX_PER_DISTRICT nhà, cách khu tối đa HOUSE_RADIUS ô.
@@ -235,6 +231,6 @@ func get_wave_profile(wave_number: int) -> Dictionary:
 		'sos_units': 1,
 		'house_interval': maxf(ENDLESS_HOUSE_INTERVAL_MIN, ENDLESS_HOUSE_INTERVAL_BASE - ENDLESS_HOUSE_INTERVAL_STEP * float(t)),
 		'food_ratio': ENDLESS_FOOD_RATIO,
-		'deadline_food': maxf(ENDLESS_DEADLINE_FOOD_MIN, ENDLESS_DEADLINE_FOOD_BASE - float(t)),
-		'deadline_medical': maxf(ENDLESS_DEADLINE_MEDICAL_MIN, ENDLESS_DEADLINE_MEDICAL_BASE - float(t)),
+		'deadline_food': SOS_DEADLINE,
+		'deadline_medical': SOS_DEADLINE,
 	}

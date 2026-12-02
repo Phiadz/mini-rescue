@@ -11,6 +11,7 @@ const WATER_ID_BASE := 2000 # mã nút nước (ô ca-nô đi được) = WATER_
 const WATER_VIA_BASE := 3000 # nút điểm gãy trên sông (cạnh sông vòng qua khúc quanh), không gắn với ô nào
 const BOAT_EDGE_ID_BASE := 100000  # cạnh của ca-nô đánh mã riêng, không bao giờ trùng mã cạnh đường (kể cả sau khi nạp lại bản đồ)
 const FERRY_EDGE_ID_BASE := 200000  # mã cạnh phà phao vượt sông cho xe tải (Feature D)
+const FERRY_DOCK_ID_BASE := 400000
 
 const HIGHWAY_EDGE_ID_BASE := 300000
 const ITEM_TRAFFIC_LIGHT := 5
@@ -20,12 +21,20 @@ const ITEM_FERRY := 8
 const HIGHWAY_CURVE_HANDLE_RATIO := 0.35
 const HIGHWAY_SAMPLE_STEP_CELLS := 0.25
 const HIGHWAY_APPROACH_LENGTH := 54.0
+const HIGHWAY_CELL_SAMPLE_STEP := 6.0
+const HIGHWAY_FOOTPRINT_HALF_WIDTH := 12.0
+const ROUNDABOUT_CORNER_RADIUS := 10.0
+const ROUNDABOUT_CORNER_STEPS := 6
 
 var _editing_infrastructure := false  # inventory and graph signals are synchronous
 var _traffic_lights := {}
 var _placed_rings := {}      # center road id -> footprint, ports and suspended edges
+var _retiring_rings := {}    # removed roundabouts still visible while a vehicle finishes its trip
 var _ring_footprint := {}   # reserved cell -> original junction id
 var _highways := {}
+var _highway_anchor_cells := {}  # empty endpoint cells held as zero-budget road nodes
+var _highway_cells := {}
+var _highway_cells_dirty := false
 var _highway_adj := {}
 var _next_highway := HIGHWAY_EDGE_ID_BASE
 
@@ -48,8 +57,12 @@ var _gates_enabled := false     # khóa "gates": mỗi điểm có một ô cổ
 var _stages: Array = []         # khóa "stages": vùng camera theo đợt (GameManager dùng)
 var _terrain: Dictionary = {}   # khóa "terrain" của bản đồ: ảnh độ cao và màu nước cho FloodOverlay
 var _roads := 0                 # số ô đường đã tô
+var _retiring_roads := {}       # ô đã xóa nhưng còn cạnh thuộc chuyến xe đang hoạt động
+var _retiring_edges := {}       # cạnh chỉ còn cho chuyến xe đang hoạt động
+var _retiring_edge_holders := {}  # edge id -> vehicle ids allowed to finish their active trip on it
+var _retire_check_time := 0.0
 var _segments := {}             # id đoạn -> Array các id cạnh
-var _rings: Array = []          # vòng xoay người chơi vẽ: [{center: Vector2, size: 2 | 3, nodes: Array id ô đường}]
+var _rings: Array = []          # vòng xoay người chơi đặt: [{center: Vector2, size: 2, nodes: Array id ô đường}]
 var _ring_of := {}              # id ô đường -> chỉ số vòng trong _rings
 var _ring_from := {}            # id cạnh vòng -> nút được đi từ đó (vòng một chiều, ngược kim đồng hồ trên màn hình)
 var _shortcuts := {}            # Vector2i(a, b) (a < b) -> id cạnh tắt của ca-nô trên nước thoáng (không nằm trong đồ thị tìm đường)
@@ -68,14 +81,28 @@ var _flood_links := {}          # road-to-water connector ids
 var _next_boat_edge := 0        # mã cạnh ca-nô kế tiếp = BOAT_EDGE_ID_BASE + số này
 var _ferry_edges := {}              # edge id phà -> Edge
 var _fadj := {}                     # id node -> Array id cạnh phà kề (đồ thị riêng của phà phao, không chung _adj để không vẽ nhầm mặt đường)
+var _ferry_access_edges := {}       # edge id -> true: connector road-to-dock, tìm đường nhưng không vẽ như đường
+var _ferry_access_adj := {}         # id node -> Array connector edge ids
+var _ferry_dock_nodes := {}         # graph node id -> route id
+var _ferry_dock_cells := {}         # reserved cell -> route id
 var _ferry_routes: Array = []       # danh sách thông tin các tuyến phà hiện có
 var _next_ferry_edge := 0
+var _next_ferry_dock_id := FERRY_DOCK_ID_BASE
 
 func _ready() -> void:
 	_limit = Config.EDGE_LIMIT_START
 	EventBus.game_started.connect(_on_game_started)
 	EventBus.point_added.connect(_add_docks)
 	EventBus.water_level_changed.connect(func(_l: float) -> void: _update_ferry_fallbacks())
+
+func _process(delta: float) -> void:
+	if _retiring_edges.is_empty():
+		return
+	_retire_check_time += delta
+	if _retire_check_time < 0.15:
+		return
+	_retire_check_time = 0.0
+	_cleanup_retiring_roads()
 
 func _on_game_started() -> void:
 	_clear_edges()
@@ -87,13 +114,25 @@ func _clear_edges() -> void:
 	_edges.clear()
 	_traffic_lights.clear()
 	_placed_rings.clear()
+	_retiring_rings.clear()
 	_ring_footprint.clear()
 	_rings.clear()
 	_ring_of.clear()
 	_ring_from.clear()
 	_highways.clear()
+	_highway_anchor_cells.clear()
+	_highway_cells.clear()
+	_highway_cells_dirty = false
 	_highway_adj.clear()
 	_next_highway = HIGHWAY_EDGE_ID_BASE
+	for id in _ferry_dock_nodes:
+		_nodes.erase(id)
+		_adj.erase(id)
+	_ferry_dock_nodes.clear()
+	_ferry_dock_cells.clear()
+	_ferry_access_edges.clear()
+	_ferry_access_adj.clear()
+	_next_ferry_dock_id = FERRY_DOCK_ID_BASE
 	for id in _nodes.keys():
 		if _nodes[id].kind == Types.NodeKind.ROAD:
 			_nodes.erase(id)
@@ -102,6 +141,10 @@ func _clear_edges() -> void:
 		_adj[id] = []
 	_segments.clear()
 	_roads = 0
+	_retiring_roads.clear()
+	_retiring_edges.clear()
+	_retiring_edge_holders.clear()
+	_retire_check_time = 0.0
 	_next_edge_id = 0
 	_limit = Config.EDGE_LIMIT_START
 	# _edges vừa xóa cả cạnh ca-nô: dọn luôn kề của chúng để ô cổng dựng lại ngay sau đây không gặp mã cạnh cũ.
@@ -182,24 +225,27 @@ func get_edge(edge_id: int) -> Edge:
 	return _edges.get(edge_id)
 
 # Chỉ cạnh đường bộ (đường–đường, điểm–đường); cạnh boat_only của ca-nô và cạnh phà không có ở đây.
-func get_edge_ids() -> Array[int]:
+func get_edge_ids(include_retiring: bool = false) -> Array[int]:
 	var out: Array[int] = []
 	for k in _edges.keys():
-		if not _boat_edges.has(k) and not _ferry_edges.has(k) and not _highways.has(k) and not _edges[k].suspended:
+		if not _boat_edges.has(k) and not _ferry_edges.has(k) and not _ferry_access_edges.has(k) \
+				and not _highways.has(k) and not _edges[k].suspended \
+				and (include_retiring or not _edges[k].pending_removal):
 			out.append(k)
 	return out
 
-func get_edges_of(node_id: int) -> Array[int]:
+func get_edges_of(node_id: int, include_retiring: bool = false) -> Array[int]:
 	var out: Array[int] = []
 	for k in _adj.get(node_id, []):
-		if not _edges[k].suspended:
+		if not _edges[k].suspended and (include_retiring or not _edges[k].pending_removal):
 			out.append(k)
 	return out
 
-func get_road_ids() -> Array[int]:
+func get_road_ids(include_retiring: bool = false) -> Array[int]:
 	var out: Array[int] = []
 	for id in _nodes:
-		if _nodes[id].kind == Types.NodeKind.ROAD:
+		if _nodes[id].kind == Types.NodeKind.ROAD \
+				and (include_retiring or not _retiring_roads.has(id)):
 			out.append(id)
 	return out
 
@@ -294,7 +340,9 @@ func _next_to(a: Vector2i, b: Vector2i) -> bool:
 # Nối tiếp đường từ nút from_id (-1 nếu mới bắt đầu kéo) sang ô cell, tạo ô đường nếu chưa có.
 # Trả về nút tại ô đó, hoặc -1 nếu ô ngoài lưới, không kề nút trước, hoặc đã hết hạn mức.
 func extend_road(from_id: int, cell: Vector2i) -> int:
-	if _editing_infrastructure or not _in_grid(cell) or _lot_cells.has(cell) or not _allows_ring_port(cell):
+	if _editing_infrastructure or not _in_grid(cell) or _lot_cells.has(cell) \
+			or _ferry_dock_cells.has(cell) or _ferry_dock_nodes.has(from_id) \
+			or _retiring_roads.has(from_id) or not _allows_ring_port(cell):
 		return -1  # ngoài lưới, hoặc ô bãi đỗ của kho
 	if from_id != -1 and not (_nodes.has(from_id) and _next_to(cell_of(_nodes[from_id].pos), cell)):
 		return -1
@@ -303,6 +351,8 @@ func extend_road(from_id: int, cell: Vector2i) -> int:
 		if not diagonal_ok(from, cell) or not _can_connect_ring_cells(from, cell):
 			return -1
 	var to_id: int = _point_cells.get(cell, road_at(cell))
+	if _retiring_roads.has(to_id):
+		return -1
 	if not _gate_allows(from_id, to_id, cell):
 		return -1  # có cổng: kho chỉ nối qua ô cổng; khu, nhà chỉ một lối vào, nối từ một cạnh
 	var created := false
@@ -310,6 +360,13 @@ func extend_road(from_id: int, cell: Vector2i) -> int:
 		if _roads >= _limit:
 			return -1
 		to_id = _add_road(cell)
+		created = true
+	elif _highway_anchor_cells.has(cell):
+		if _roads >= _limit:
+			return -1
+		_highway_anchor_cells.erase(cell)
+		_roads += 1
+		_link_road_to_water(to_id)
 		created = true
 	if from_id != -1 and from_id != to_id and add_edge(from_id, to_id) != -1:
 		return to_id
@@ -319,6 +376,8 @@ func extend_road(from_id: int, cell: Vector2i) -> int:
 	return to_id
 
 func _add_road(cell: Vector2i, use_budget := true) -> int:
+	if _ferry_dock_cells.has(cell):
+		return -1
 	var n := MapNode.new()
 	n.id = _road_id(cell)
 	n.kind = Types.NodeKind.ROAD
@@ -344,7 +403,7 @@ func remove_road(cell: Vector2i) -> bool:
 
 func _remove_road(cell: Vector2i) -> bool:
 	var id := road_at(cell)
-	if id == -1 or _gate_cells.has(cell):
+	if id == -1 or _highway_anchor_cells.has(cell) or _gate_cells.has(cell) or _retiring_roads.has(id):
 		return false  # ô cổng thuộc về điểm, không xóa được
 	if _ring_footprint.has(cell):
 		var center: int = _ring_footprint[cell]
@@ -353,18 +412,33 @@ func _remove_road(cell: Vector2i) -> bool:
 		_remove_roundabout(center)
 		if not original or center_created:
 			return true
-	for route_id in _highway_adj.get(id, []).duplicate():
-		_remove_highway(route_id)
+	var keep_highway_anchor: bool = not _highway_adj.get(id, []).is_empty()
+	if keep_highway_anchor:
+		_highway_anchor_cells[cell] = true
 	for route in _ferry_routes.duplicate():
-		if route.node_a == id or route.node_b == id:
+		if route.access_road_a == id or route.access_road_b == id:
 			_remove_ferry_route(route)
 	_unlink_road_from_water(id)
+	var retained := false
 	for eid in _adj[id].duplicate():
-		_unlink(eid)
-	_nodes.erase(id)
-	_adj.erase(id)
+		if _mark_edge_retiring(eid):
+			retained = true
+		else:
+			_unlink(eid)
+	for route_id in _highway_adj.get(id, []):
+		if _retiring_edges.has(route_id):
+			retained = true
+	if retained:
+		_retiring_roads[id] = true
+	else:
+		if keep_highway_anchor:
+			_adj[id].clear()
+		else:
+			_nodes.erase(id)
+			_adj.erase(id)
 	_roads -= 1
 	_after_road_edit()
+	_cleanup_retiring_roads()
 	return true
 
 func _after_road_edit() -> void:
@@ -601,12 +675,54 @@ func is_gate_cell(cell: Vector2i) -> bool:
 func is_point_cell(cell: Vector2i) -> bool:
 	return _point_cells.has(cell)
 
+
+func _highway_occupies_cell(cell: Vector2i) -> bool:
+	if not _in_grid(cell):
+		return false
+	if _highway_cells_dirty:
+		_rebuild_highway_cells()
+	return _highway_cells.has(cell)
+
+
+func _rebuild_highway_cells() -> void:
+	_highway_cells.clear()
+	_highway_cells_dirty = false
+	for route_id in _highways:
+		var edge: Edge = get_edge(route_id)
+		if edge == null or edge.curve.size() < 2:
+			continue
+		for i in range(1, edge.curve.size()):
+			var start: Vector2 = edge.curve[i - 1]
+			var end: Vector2 = edge.curve[i]
+			var steps := maxi(1, ceili(start.distance_to(end) / HIGHWAY_CELL_SAMPLE_STEP))
+			for step in range(steps + 1):
+				var point := start.lerp(end, float(step) / steps)
+				var min_x := maxi(0, floori((point.x - HIGHWAY_FOOTPRINT_HALF_WIDTH) / Config.CELL_SIZE))
+				var min_y := maxi(0, floori((point.y - HIGHWAY_FOOTPRINT_HALF_WIDTH) / Config.CELL_SIZE))
+				var max_x := mini(Config.GRID_COLS - 1,
+						floori((point.x + HIGHWAY_FOOTPRINT_HALF_WIDTH) / Config.CELL_SIZE))
+				var max_y := mini(Config.GRID_ROWS - 1,
+						floori((point.y + HIGHWAY_FOOTPRINT_HALF_WIDTH) / Config.CELL_SIZE))
+				for y in range(min_y, max_y + 1):
+					for x in range(min_x, max_x + 1):
+						var cell := Vector2i(x, y)
+						var cell_min := Vector2(cell) * Config.CELL_SIZE
+						var cell_max := cell_min + Vector2.ONE * Config.CELL_SIZE
+						var closest := Vector2(clampf(point.x, cell_min.x, cell_max.x),
+								clampf(point.y, cell_min.y, cell_max.y))
+						if point.distance_squared_to(closest) <= HIGHWAY_FOOTPRINT_HALF_WIDTH * HIGHWAY_FOOTPRINT_HALF_WIDTH:
+							_highway_cells[cell] = true
+
+
 # Ô đặt được nhà: trong lưới, đất liền (không phải ô sông, ô ca-nô hay mép sông), chưa có đường, không phải điểm hay cổng,
 # không kề điểm khác, không sát bãi kho, và có một hướng hợp lệ cho lối vào (nhà mọc sát đường cũng được).
 func can_place_house(cell: Vector2i) -> bool:
 	if not _gates_enabled or not _in_grid(cell) or cell_is_water(cell) or cell_is_boat(cell) or cell_is_bank(cell):
 		return false
-	if road_at(cell) != -1 or _point_cells.has(cell) or _gate_cells.has(cell) or _near_point(cell, -1) or _corner_cut(cell):
+	if _highway_occupies_cell(cell):
+		return false
+	if road_at(cell) != -1 or _point_cells.has(cell) or _gate_cells.has(cell) \
+			or _ferry_dock_cells.has(cell) or _near_point(cell, -1) or _corner_cut(cell):
 		return false  # (gồm ô đang bị đường chéo cắt góc: nhà đặt vào sẽ đè lên đường)
 	for dy in range(-1, 2):
 		for dx in range(-1, 2):
@@ -656,7 +772,9 @@ func _refresh_segments() -> void:
 				if not seen.has(eid):
 					_walk(id, eid, seen)
 	for eid in _edges:                      # còn lại là vòng kín, không có đầu mút
-		if not seen.has(eid) and not _boat_edges.has(eid) and not _ferry_edges.has(eid) and not _highways.has(eid) and not _edges[eid].suspended:
+		if not seen.has(eid) and not _boat_edges.has(eid) and not _ferry_edges.has(eid) \
+				and not _ferry_access_edges.has(eid) and not _highways.has(eid) \
+				and not _edges[eid].suspended and not _edges[eid].pending_removal:
 			_walk(_edges[eid].node_a, eid, seen)
 	_detect_rings()
 
@@ -668,7 +786,13 @@ func _detect_rings() -> void:
 	for junction_id in _placed_rings:
 		var ring: Dictionary = _placed_rings[junction_id]
 		var idx := _rings.size()
-		_rings.append({junction_id = junction_id, center = ring.center, size = 3, nodes = ring.nodes})
+		_rings.append({
+			junction_id = junction_id,
+			center = ring.center,
+			size = 2,
+			nodes = ring.nodes,
+			edges = ring.edges,
+		})
 		for i in ring.nodes.size():
 			_ring_of[ring.nodes[i]] = idx
 			_ring_from[ring.edges[i]] = ring.nodes[i]
@@ -693,6 +817,9 @@ func ring_from(edge_id: int) -> int:
 
 func get_rings() -> Array:
 	return _rings.duplicate(true)
+
+func get_retiring_rings() -> Array:
+	return _retiring_rings.values().duplicate(true)
 
 func _is_end(id: int) -> bool:
 	if not _nodes.has(id):
@@ -730,7 +857,9 @@ func _walk(start: int, first_edge: int, seen: Dictionary) -> void:
 
 # --- Thêm, xóa, đổi trạng thái cạnh ---
 func add_edge(a: int, b: int) -> int:
-	if _editing_infrastructure or a == b or not _nodes.has(a) or not _nodes.has(b):
+	if _editing_infrastructure or a == b or not _nodes.has(a) or not _nodes.has(b) \
+			or _ferry_dock_nodes.has(a) or _ferry_dock_nodes.has(b) \
+			or _retiring_roads.has(a) or _retiring_roads.has(b):
 		return -1
 	var cell_a := cell_of(_nodes[a].pos)
 	var cell_b := cell_of(_nodes[b].pos)
@@ -762,6 +891,36 @@ func _insert_road_edge(a: int, b: int) -> int:
 	return e.id
 
 
+func _insert_roundabout_edge(a: int, b: int, center: Vector2) -> int:
+	var edge_id := _insert_road_edge(a, b)
+	var edge := get_edge(edge_id)
+	var start: Vector2 = _nodes[a].pos
+	var corner: Vector2 = start + _nodes[b].pos - center
+	var end: Vector2 = _nodes[b].pos
+	var incoming: Vector2 = start.direction_to(corner)
+	var outgoing: Vector2 = corner.direction_to(end)
+	var radius: float = minf(ROUNDABOUT_CORNER_RADIUS,
+			minf(start.distance_to(corner), corner.distance_to(end)) * 0.4)
+	var arc_start: Vector2 = corner - incoming * radius
+	var arc_end: Vector2 = corner + outgoing * radius
+	var handle: float = radius * 0.55228475
+	edge.is_roundabout = true
+	edge.curve = PackedVector2Array([start, arc_start])
+	for step in range(1, ROUNDABOUT_CORNER_STEPS + 1):
+		var t: float = float(step) / ROUNDABOUT_CORNER_STEPS
+		var inverse: float = 1.0 - t
+		var point: Vector2 = arc_start * inverse * inverse * inverse \
+				+ (arc_start + incoming * handle) * 3.0 * inverse * inverse * t \
+				+ (arc_end - outgoing * handle) * 3.0 * inverse * t * t \
+				+ arc_end * t * t * t
+		edge.curve.append(point)
+	edge.curve.append(end)
+	edge.length = 0.0
+	for i in range(1, edge.curve.size()):
+		edge.length += edge.curve[i - 1].distance_to(edge.curve[i])
+	return edge_id
+
+
 func remove_edge(edge_id: int) -> void:
 	if _editing_infrastructure:
 		return
@@ -776,7 +935,7 @@ func _remove_edge(edge_id: int) -> void:
 	if _highways.has(edge_id):
 		_remove_highway(edge_id)
 		return
-	if _boat_edges.has(edge_id) or _ferry_edges.has(edge_id):
+	if _boat_edges.has(edge_id) or _ferry_edges.has(edge_id) or _ferry_access_edges.has(edge_id):
 		return
 	var edge := get_edge(edge_id)
 	for node_id in [edge.node_a, edge.node_b]:
@@ -793,8 +952,105 @@ func _unlink(edge_id: int, notify := true) -> void:
 	_adj[e.node_a].erase(edge_id)
 	_adj[e.node_b].erase(edge_id)
 	_edges.erase(edge_id)
+	_retiring_edges.erase(edge_id)
+	_retiring_edge_holders.erase(edge_id)
 	if notify:
 		EventBus.edge_removed.emit(edge_id)
+
+
+func _edge_in_active_vehicle_path(edge_id: int) -> bool:
+	return has_node("/root/RescueManager") \
+			and not RescueManager.active_trip_vehicle_ids_for_edge(edge_id).is_empty()
+
+
+func _mark_edge_retiring(edge_id: int) -> bool:
+	if not has_node("/root/RescueManager"):
+		return false
+	var holders: Array[int] = RescueManager.active_trip_vehicle_ids_for_edge(edge_id)
+	if holders.is_empty():
+		return false
+	var holder_ids := {}
+	for vehicle_id in holders:
+		holder_ids[vehicle_id] = true
+	_retiring_edge_holders[edge_id] = holder_ids
+	_edges[edge_id].pending_removal = true
+	_edges[edge_id].segment = -1
+	_retiring_edges[edge_id] = true
+	return true
+
+
+func retiring_edges_for_vehicle(vehicle_id: int) -> Dictionary:
+	var allowed := {}
+	for edge_id in _retiring_edge_holders:
+		var holders: Dictionary = _retiring_edge_holders[edge_id]
+		if holders.has(vehicle_id):
+			allowed[edge_id] = true
+	return allowed
+
+
+func _node_has_retiring_edges(node_id: int) -> bool:
+	for edge_id in _adj.get(node_id, []):
+		if _retiring_edges.has(edge_id):
+			return true
+	return false
+
+
+func _cleanup_retiring_roads() -> void:
+	var changed := false
+	for edge_id in _retiring_edges.keys():
+		if not _edges.has(edge_id):
+			_retiring_edges.erase(edge_id)
+			_retiring_edge_holders.erase(edge_id)
+			continue
+		var holders: Dictionary = _retiring_edge_holders.get(edge_id, {})
+		for vehicle_id in holders.keys():
+			if not RescueManager.is_vehicle_trip_active(vehicle_id):
+				holders.erase(vehicle_id)
+		if holders.is_empty():
+			_retiring_edge_holders.erase(edge_id)
+		if _edge_in_active_vehicle_path(edge_id) or not holders.is_empty():
+			continue
+		if _highways.has(edge_id):
+			_unlink_highway(edge_id)
+		else:
+			_unlink(edge_id)
+		changed = true
+	for road_id in _retiring_roads.keys():
+		var still_retiring := false
+		for edge_id in _adj.get(road_id, []):
+			if _retiring_edges.has(edge_id):
+				still_retiring = true
+				break
+		if not still_retiring:
+			for edge_id in _highway_adj.get(road_id, []):
+				if _retiring_edges.has(edge_id):
+					still_retiring = true
+					break
+		if still_retiring:
+			continue
+		for edge_id in _adj.get(road_id, []).duplicate():
+			_unlink(edge_id)
+		var anchor_cell := cell_of(_nodes[road_id].pos) if _nodes.has(road_id) else Vector2i(-1, -1)
+		if _highway_anchor_cells.has(anchor_cell) and not _highway_adj.get(road_id, []).is_empty():
+			_adj[road_id].clear()
+		else:
+			_nodes.erase(road_id)
+			_adj.erase(road_id)
+			_highway_anchor_cells.erase(anchor_cell)
+		_retiring_roads.erase(road_id)
+		changed = true
+	for junction_id in _retiring_rings.keys():
+		var ring: Dictionary = _retiring_rings[junction_id]
+		var still_retiring := false
+		for edge_id in ring.edge_ids:
+			if _retiring_edges.has(edge_id):
+				still_retiring = true
+				break
+		if not still_retiring:
+			_retiring_rings.erase(junction_id)
+			changed = true
+	if changed:
+		_after_road_edit()
 
 # quiet: đổi mà không phát tín hiệu (FloodManager đổi hàng loạt cạnh vùng ngập rồi tự phát một lần). Trả true nếu đổi thật.
 func set_edge_state(edge_id: int, state: int, quiet: bool = false) -> bool:
@@ -844,6 +1100,8 @@ func has_traffic_light(junction_id: int) -> bool:
 func get_traffic_light_placement_error(junction_id: int) -> String:
 	if not _nodes.has(junction_id) or _nodes[junction_id].kind != Types.NodeKind.ROAD:
 		return "Chọn một nút giao trên đường."
+	if _retiring_roads.has(junction_id):
+		return "Đoạn đường này đang chờ xe đi hết."
 	if get_edges_of(junction_id).size() < 3:
 		return "Nút giao cần có ít nhất 3 nhánh."
 	if _ring_footprint.has(cell_of(_nodes[junction_id].pos)):
@@ -901,10 +1159,9 @@ func _can_connect_ring_cells(a: Vector2i, b: Vector2i) -> bool:
 	return ring_a == -1 or ring_a != roundabout_at_cell(b)
 
 
-func _roundabout_cells(center: Vector2i) -> Array[Vector2i]:
-	return [center + Vector2i(-1, -1), center + Vector2i(0, -1), center + Vector2i(1, -1),
-		center + Vector2i(1, 0), center + Vector2i(1, 1), center + Vector2i(0, 1),
-		center + Vector2i(-1, 1), center + Vector2i(-1, 0)]
+func get_roundabout_cells(center: Vector2i) -> Array[Vector2i]:
+	return [center + Vector2i(0, -1), center + Vector2i(1, 0),
+		center + Vector2i(0, 1), center + Vector2i(-1, 0)]
 
 
 func get_roundabout_placement_error(junction_id: int) -> String:
@@ -916,7 +1173,11 @@ func get_roundabout_placement_error(junction_id: int) -> String:
 func get_roundabout_placement_error_at(center: Vector2i) -> String:
 	if not _in_grid(center):
 		return "Tâm bùng binh nằm ngoài bản đồ."
+	if _ferry_dock_cells.has(center):
+		return "Không thể đặt bùng binh lên ô bến phà."
 	var junction_id := road_at(center)
+	if _retiring_roads.has(junction_id):
+		return "Đoạn đường này đang chờ xe đi hết."
 	var branches: Array = _adj.get(junction_id, []).duplicate() if junction_id != -1 else []
 	if junction_id != -1 and branches.size() < 3:
 		return "Chọn ô trống hoặc nút giao có ít nhất 3 nhánh."
@@ -936,29 +1197,31 @@ func get_roundabout_placement_error_at(center: Vector2i) -> String:
 		if not _nodes.has(port) or _nodes[port].kind != Types.NodeKind.ROAD or not _next_to(center, cell_of(_nodes[port].pos)):
 			return "Các đường hiện có phải nối trực tiếp với ô giữa."
 		ports[port] = true
-	var cells := _roundabout_cells(center)
+	var cells := get_roundabout_cells(center)
 	cells.append(center)
 	for cell in cells:
 		if not _in_grid(cell):
-			return "Vùng 3×3 vượt ra ngoài bản đồ."
+			return "Vùng 2×2 vượt ra ngoài bản đồ."
 		if _point_cells.has(cell) or _lot_cells.has(cell):
-			return "Vùng 3×3 bị công trình hoặc bãi đỗ chặn."
+			return "Vùng 2×2 bị công trình hoặc bãi đỗ chặn."
 		if _gate_cells.has(cell):
-			return "Vùng 3×3 không được phủ lên cổng."
+			return "Vùng 2×2 không được phủ lên cổng."
 		if _ring_footprint.has(cell):
-			return "Vùng 3×3 chồng lên bùng binh khác."
+			return "Vùng 2×2 chồng lên bùng binh khác."
+		if _ferry_dock_cells.has(cell):
+			return "Vùng 2×2 chồng lên bến phà."
 		if is_boat_route_cell(cell):
-			return "Vùng 3×3 chồng lên tuyến tàu phao."
+			return "Vùng 2×2 chồng lên tuyến tàu phao."
 		var occupant := road_at(cell)
 		if cell == center or occupant == -1:
 			continue
 		if not ports.has(occupant) or has_traffic_light(occupant):
-			return "Dọn đường hoặc đèn trong vùng 3×3; chỉ giữ đường nối trực tiếp vào ô giữa."
+			return "Dọn đường hoặc đèn trong vùng 2×2; chỉ giữ đường nối trực tiếp vào ô giữa."
 		if not _highway_adj.get(occupant, []).is_empty() or not _fadj.get(occupant, []).is_empty():
-			return "Gỡ cầu cao tốc hoặc tàu phao khỏi vùng 3×3 trước."
+			return "Gỡ cầu cao tốc hoặc tàu phao khỏi vùng 2×2 trước."
 		for eid in _adj[occupant]:
 			if ports.has(get_edge(eid).other_end(occupant)):
-				return "Các nhánh trong vùng 3×3 không được nối vòng với nhau."
+				return "Các nhánh trong vùng 2×2 không được nối vòng với nhau."
 	return ""
 
 
@@ -976,7 +1239,7 @@ func road_position(cell: Vector2i) -> Vector2:
 
 
 func ferry_endpoint_position(cell: Vector2i) -> Vector2:
-	return road_position(cell)
+	return cell_center(cell)
 
 
 func place_roundabout(junction_id: int) -> bool:
@@ -996,7 +1259,7 @@ func _commit_roundabout_at(center: Vector2i) -> int:
 	var center_created := junction_id == -1
 	if center_created:
 		junction_id = _add_road(center, false)
-	var cells := _roundabout_cells(center)
+	var cells := get_roundabout_cells(center)
 	var ring := {
 		center = cell_center(center),
 		nodes = [],
@@ -1016,7 +1279,8 @@ func _commit_roundabout_at(center: Vector2i) -> int:
 		get_edge(eid).suspended = true
 	_ring_footprint[center] = junction_id
 	for i in ring.nodes.size():
-		ring.edges.append(_insert_road_edge(ring.nodes[i], ring.nodes[(i + 1) % ring.nodes.size()]))
+		ring.edges.append(_insert_roundabout_edge(
+				ring.nodes[i], ring.nodes[(i + 1) % ring.nodes.size()], ring.center))
 	_placed_rings[junction_id] = ring
 	_refresh_segments()
 	RescueManager.remap_roundabout_vehicles([junction_id], ring.nodes)
@@ -1045,9 +1309,26 @@ func _remove_roundabout(junction_id: int) -> bool:
 	if not _placed_rings.has(junction_id):
 		return false
 	var ring: Dictionary = _placed_rings[junction_id]
+	var junction_cell := cell_of(_nodes[junction_id].pos)
+	var ring_positions: Array[Vector2] = []
+	var candidate_edges := {}
+	for id in ring.nodes:
+		var ring_node: MapNode = _nodes.get(id)
+		if ring_node != null:
+			ring_positions.append(ring_node.pos)
+		for edge_id in _adj.get(id, []):
+			candidate_edges[edge_id] = true
+	for id in ring.created + [junction_id]:
+		for edge_id in _adj.get(id, []):
+			candidate_edges[edge_id] = true
+	for edge_id in ring.edges:
+		candidate_edges[edge_id] = true
 	_placed_rings.erase(junction_id)
+	var removed_ring_edges: Array[int] = []
 	for eid in ring.edges:
-		_unlink(eid, false)
+		if not _mark_edge_retiring(eid):
+			_unlink(eid, false)
+			removed_ring_edges.append(eid)
 	for eid in ring.original:
 		get_edge(eid).suspended = false
 	for id in ring.nodes:
@@ -1060,41 +1341,70 @@ func _remove_roundabout(junction_id: int) -> bool:
 			if ring.edges.has(eid):
 				continue
 			var other := get_edge(eid).other_end(id)
-			if not replacement_anchors.has(other):
-				replacement_anchors.append(other)
-			_unlink(eid)
+			if not _mark_edge_retiring(eid):
+				if not replacement_anchors.has(other):
+					replacement_anchors.append(other)
+				_unlink(eid)
 		_unlink_road_from_water(id)
-		_nodes.erase(id)
-		_adj.erase(id)
-	_ring_footprint.erase(cell_of(_nodes[junction_id].pos))
+		if _node_has_retiring_edges(id):
+			_retiring_roads[id] = true
+		else:
+			_nodes.erase(id)
+			_adj.erase(id)
+	_ring_footprint.erase(junction_cell)
 	if ring.center_created:
 		for eid in _adj[junction_id].duplicate():
-			_unlink(eid)
+			if not _mark_edge_retiring(eid):
+				_unlink(eid)
 		_unlink_road_from_water(junction_id)
-		_nodes.erase(junction_id)
-		_adj.erase(junction_id)
+		if _node_has_retiring_edges(junction_id):
+			_retiring_roads[junction_id] = true
+		else:
+			_nodes.erase(junction_id)
+			_adj.erase(junction_id)
+	var retained_ring_edges: Array[int] = []
+	for edge_id in candidate_edges:
+		if _retiring_edges.has(edge_id):
+			retained_ring_edges.append(edge_id)
+	if not retained_ring_edges.is_empty():
+		_retiring_rings[junction_id] = {
+			center = ring.center,
+			size = 2,
+			node_positions = ring_positions,
+			edge_ids = retained_ring_edges,
+			retiring = true,
+		}
 	if not replacement_anchors.is_empty():
 		RescueManager.remap_roundabout_vehicles(ring.created, replacement_anchors)
-	for eid in ring.edges:
+	for eid in removed_ring_edges:
 		EventBus.edge_removed.emit(eid)
 	for eid in ring.original:
 		EventBus.edge_added.emit(eid)
 	_after_road_edit()
+	_cleanup_retiring_roads()
 	_refund_item(ITEM_ROUNDABOUT)
 	return true
 
 
 func can_start_highway(cell: Vector2i) -> bool:
-	return road_at(cell) != -1 and not _ring_footprint.has(cell)
+	if not _in_grid(cell) or _ring_footprint.has(cell):
+		return false
+	var road_id := road_at(cell)
+	if road_id != -1:
+		return not _retiring_roads.has(road_id)
+	return not cell_is_water(cell) and not _point_cells.has(cell) \
+			and not _gate_cells.has(cell) and not _lot_cells.has(cell) \
+			and not _ferry_dock_cells.has(cell)
 
 
 func can_place_highway(start: Vector2i, end: Vector2i) -> bool:
-	var a := road_at(start)
-	var b := road_at(end)
-	if a == b or not can_start_highway(start) or not can_start_highway(end):
+	if start == end or not can_start_highway(start) or not can_start_highway(end):
 		return false
-	for id in _highway_adj.get(a, []):
-		if get_edge(id).other_end(a) == b:
+	for route_id in _highways:
+		var edge: Edge = _edges[route_id]
+		var route_start := cell_of(_nodes[edge.node_a].pos)
+		var route_end := cell_of(_nodes[edge.node_b].pos)
+		if (route_start == start and route_end == end) or (route_start == end and route_end == start):
 			return false
 	return true
 
@@ -1102,13 +1412,16 @@ func can_place_highway(start: Vector2i, end: Vector2i) -> bool:
 func get_highway_preview_geometry(start: Vector2i, end: Vector2i) -> Dictionary:
 	if not can_place_highway(start, end):
 		return {}
-	var a := road_position(start)
-	var b := road_position(end)
+	var reversed := _cell_index(start) > _cell_index(end)
+	var path_start := end if reversed else start
+	var path_end := start if reversed else end
+	var a := cell_center(path_start)
+	var b := cell_center(path_end)
 	var direction := a.direction_to(b)
 	var distance := a.distance_to(b)
 	var ramp_length := minf(HIGHWAY_APPROACH_LENGTH, distance * 0.22)
-	var tangent_a := _highway_endpoint_tangent(road_at(start), direction, true)
-	var tangent_b := _highway_endpoint_tangent(road_at(end), -direction, false)
+	var tangent_a := _highway_endpoint_tangent(path_start, direction, true)
+	var tangent_b := _highway_endpoint_tangent(path_end, -direction, false)
 	var map_size := Vector2(Config.GRID_COLS, Config.GRID_ROWS) * Config.CELL_SIZE
 	var handle := distance * HIGHWAY_CURVE_HANDLE_RATIO
 	tangent_a = _fit_highway_tangent(a, tangent_a, ramp_length + handle, map_size)
@@ -1134,7 +1447,13 @@ func get_highway_preview_geometry(start: Vector2i, end: Vector2i) -> Dictionary:
 				+ control_b * 3.0 * u * t * t + ramp_b * t * t * t
 		_append_highway_point(points, point)
 	_append_highway_point(points, b)
-	return {points = points, ramp_start_length = ramp_a_length, ramp_end_length = ramp_b_length}
+	if reversed:
+		points.reverse()
+	return {
+		points = points,
+		ramp_start_length = ramp_b_length if reversed else ramp_a_length,
+		ramp_end_length = ramp_a_length if reversed else ramp_b_length,
+	}
 
 
 func get_highway_preview_points(start: Vector2i, end: Vector2i) -> PackedVector2Array:
@@ -1173,7 +1492,14 @@ func _highway_direction_room(position: Vector2, direction: Vector2, map_size: Ve
 	return maxf(room, 0.0)
 
 
-func _highway_endpoint_tangent(node_id: int, desired: Vector2, at_start: bool) -> Vector2:
+func _highway_endpoint_tangent(cell: Vector2i, desired: Vector2, at_start: bool) -> Vector2:
+	var node_id := road_at(cell)
+	if node_id == -1:
+		return desired.normalized()
+	return _default_highway_endpoint_tangent(node_id, desired, at_start)
+
+
+func _default_highway_endpoint_tangent(node_id: int, desired: Vector2, at_start: bool) -> Vector2:
 	var candidates: Array[Vector2] = []
 	for edge_id in get_edges_of(node_id):
 		var neighbor_id := get_edge(edge_id).other_end(node_id)
@@ -1221,11 +1547,15 @@ func _commit_highway(start: Vector2i, end: Vector2i) -> int:
 	var points: PackedVector2Array = geometry.get("points", PackedVector2Array())
 	if points.is_empty():
 		return -1
+	var node_a := _ensure_highway_anchor(start)
+	var node_b := _ensure_highway_anchor(end)
+	if node_a == -1 or node_b == -1:
+		return -1
 	var edge := Edge.new()
 	edge.id = _next_highway
 	_next_highway += 1
-	edge.node_a = road_at(start)
-	edge.node_b = road_at(end)
+	edge.node_a = node_a
+	edge.node_b = node_b
 	edge.is_highway = true
 	edge.curve = points
 	edge.highway_ramp_start_length = geometry.ramp_start_length
@@ -1234,6 +1564,7 @@ func _commit_highway(start: Vector2i, end: Vector2i) -> int:
 		edge.length += points[i - 1].distance_to(points[i])
 	_edges[edge.id] = edge
 	_highways[edge.id] = true
+	_highway_cells_dirty = true
 	for id in [edge.node_a, edge.node_b]:
 		if not _highway_adj.has(id):
 			_highway_adj[id] = []
@@ -1243,17 +1574,37 @@ func _commit_highway(start: Vector2i, end: Vector2i) -> int:
 	return edge.id
 
 
-func get_highway_ids() -> Array:
-	return _highways.keys()
+func _ensure_highway_anchor(cell: Vector2i) -> int:
+	var node_id := road_at(cell)
+	if node_id != -1:
+		return node_id
+	var node := MapNode.new()
+	node.id = _road_id(cell)
+	node.kind = Types.NodeKind.ROAD
+	node.pos = cell_center(cell)
+	node.elevation = cell_elevation(cell)
+	_nodes[node.id] = node
+	_adj[node.id] = []
+	_highway_anchor_cells[cell] = true
+	return node.id
+
+
+func get_highway_ids(include_retiring: bool = false) -> Array:
+	var ids: Array = []
+	for route_id in _highways:
+		if include_retiring or not _edges[route_id].pending_removal:
+			ids.append(route_id)
+	return ids
 
 
 func get_highway_route(route_id: int) -> Dictionary:
-	if not _highways.has(route_id):
+	if not _highways.has(route_id) or not _edges.has(route_id):
 		return {}
 	var edge := get_edge(route_id)
 	return {route_id = route_id, node_a = edge.node_a, node_b = edge.node_b,
 		start = cell_of(_nodes[edge.node_a].pos), end = cell_of(_nodes[edge.node_b].pos),
 		points = edge.curve.duplicate(), length = edge.length,
+		retiring = edge.pending_removal,
 		ramp_start_length = edge.highway_ramp_start_length,
 		ramp_end_length = edge.highway_ramp_end_length}
 
@@ -1261,7 +1612,7 @@ func get_highway_route(route_id: int) -> Dictionary:
 func highway_at_position(pos: Vector2) -> int:
 	var closest := -1
 	var distance := 13.0
-	for id in _highways:
+	for id in get_highway_ids():
 		var points: PackedVector2Array = _edges[id].curve
 		for i in range(1, points.size()):
 			var hit := Geometry2D.get_closest_point_to_segment(pos, points[i - 1], points[i])
@@ -1282,16 +1633,45 @@ func remove_highway(route_id: int) -> bool:
 
 
 func _remove_highway(route_id: int) -> bool:
-	if not _highways.erase(route_id):
+	if not _highways.has(route_id) or _edges[route_id].pending_removal:
 		return false
-	var edge := get_edge(route_id)
-	_highway_adj[edge.node_a].erase(route_id)
-	_highway_adj[edge.node_b].erase(route_id)
-	_edges.erase(route_id)
-	EventBus.edge_removed.emit(route_id)
+	if _mark_edge_retiring(route_id):
+		EventBus.road_changed.emit()
+		_refund_item(ITEM_HIGHWAY)
+		return true
+	_unlink_highway(route_id)
 	EventBus.road_changed.emit()
 	_refund_item(ITEM_HIGHWAY)
 	return true
+
+
+func _unlink_highway(route_id: int) -> void:
+	if not _highways.has(route_id):
+		return
+	var edge: Edge = _edges[route_id]
+	var endpoints: Array[int] = [edge.node_a, edge.node_b]
+	_highway_adj[edge.node_a].erase(route_id)
+	_highway_adj[edge.node_b].erase(route_id)
+	_edges.erase(route_id)
+	_highways.erase(route_id)
+	_highway_cells_dirty = true
+	_retiring_edges.erase(route_id)
+	_retiring_edge_holders.erase(route_id)
+	EventBus.edge_removed.emit(route_id)
+	for node_id in endpoints:
+		_cleanup_highway_anchor_node(node_id)
+
+
+func _cleanup_highway_anchor_node(node_id: int) -> void:
+	if not _nodes.has(node_id) or _retiring_roads.has(node_id):
+		return
+	var cell := cell_of(_nodes[node_id].pos)
+	if not _highway_anchor_cells.has(cell) or not _highway_adj.get(node_id, []).is_empty() \
+			or not _adj.get(node_id, []).is_empty():
+		return
+	_nodes.erase(node_id)
+	_adj.erase(node_id)
+	_highway_anchor_cells.erase(cell)
 
 
 func add_edge_limit(amount: int) -> void:
@@ -1349,7 +1729,8 @@ class MinHeap extends RefCounted:
 		return top
 
 # to_id = -1: tính cho mọi nút tới được (cây đường ngắn nhất); khác -1 thì dừng sớm khi tới đích.
-func _dijkstra(from_id: int, to_id: int, vehicle_type: int, edge_penalty: Dictionary) -> Dictionary:
+func _dijkstra(from_id: int, to_id: int, vehicle_type: int, edge_penalty: Dictionary,
+		allowed_retiring_edges: Dictionary = {}) -> Dictionary:
 	var dist := {from_id: 0.0}
 	var prev_node := {}
 	var prev_edge := {}
@@ -1367,9 +1748,12 @@ func _dijkstra(from_id: int, to_id: int, vehicle_type: int, edge_penalty: Dictio
 		if vehicle_type == Types.VehicleType.BOAT and u != from_id and _nodes.has(u) and _nodes[u].kind != Types.NodeKind.ROAD:
 			continue  # bản đồ có cổng: ca-nô chỉ xuất phát hoặc cập bến ở điểm, không đi xuyên qua (vào bến này ra bến kia là chạy qua đất)
 		var du: float = dist[u]
-		for list in [_adj.get(u, []), _badj.get(u, []), _fadj.get(u, []), _highway_adj.get(u, [])]:
+		for list in [_adj.get(u, []), _ferry_access_adj.get(u, []), _badj.get(u, []),
+				_fadj.get(u, []), _highway_adj.get(u, [])]:
 			for eid in list:
 				var e: Edge = _edges[eid]
+				if e.pending_removal and not allowed_retiring_edges.has(eid):
+					continue
 				if _ring_from.has(eid) and _ring_from[eid] != u:
 					continue                    # vòng xoay một chiều: không đi ngược
 				var factor := e.speed_factor(vehicle_type)
@@ -1473,10 +1857,12 @@ func _boat_shortcut(a: int, b: int) -> int:
 
 
 # edge_penalty (tùy chọn): số giây cộng thêm cho từng cạnh, RescueManager dùng để né chỗ đang đông xe.
-func find_path(from_id: int, to_id: int, vehicle_type: int, edge_penalty: Dictionary = {}) -> PathResult:
+func find_path(from_id: int, to_id: int, vehicle_type: int, edge_penalty: Dictionary = {},
+		allowed_retiring_edges: Dictionary = {}) -> PathResult:
 	if not _has_node(from_id) or not _has_node(to_id):
 		return PathResult.new()
-	return path_from_tree(_dijkstra(from_id, to_id, vehicle_type, edge_penalty), from_id, to_id)
+	return path_from_tree(_dijkstra(from_id, to_id, vehicle_type, edge_penalty,
+			allowed_retiring_edges), from_id, to_id)
 
 # Cây đường ngắn nhất từ from_id tới mọi nút (dist, prev_node, prev_edge). RescueManager tính một lần
 # cho mỗi (kho, loại xe) trong một lượt điều phối, rồi lấy đường tới từng SOS bằng path_from_tree.
@@ -1658,12 +2044,11 @@ func _add_docks(point_id: int) -> void:
 	if n == null or n.kind == Types.NodeKind.ROAD:
 		return
 	var c := cell_of(n.pos)
-	for dy in range(-1, 2):
-		for dx in range(-1, 2):
-			var water_cell := c + Vector2i(dx, dy)
-			var w := _water_at(water_cell)
-			if w != -1 and not _boat_linked(point_id, w):
-				_add_boat_edge(point_id, w, [water_cell])
+	for direction in GATE_DIRS:
+		var water_cell := c + direction
+		var w := _water_at(water_cell)
+		if w != -1 and not _boat_linked(point_id, w):
+			_add_boat_edge(point_id, w, [water_cell])
 
 # Các nút nước nối bến với điểm point_id (ca-nô cập bến đỗ trên nước tại đây), rỗng nếu điểm không có bến.
 func get_dock_nodes(point_id: int) -> Array[int]:
@@ -1749,33 +2134,69 @@ func get_ferry_edge_ids() -> Array[int]:
 	return out
 
 func can_start_ferry(cell: Vector2i) -> bool:
-	return _in_grid(cell) and road_at(cell) != -1 and not cell_is_water(cell) \
-		and not _point_cells.has(cell) and not _ring_footprint.has(cell) \
-		and _ferry_docks_open(cell, cell)
+	return get_ferry_dock_placement_error(cell).is_empty()
+
+
+func get_ferry_dock_placement_error(cell: Vector2i) -> String:
+	if not _in_grid(cell):
+		return "Ô bến nằm ngoài bản đồ."
+	if road_at(cell) != -1:
+		return "Ô này đã là đường; bến cần một ô đất riêng."
+	if cell_is_water(cell):
+		return "Ô này nằm trong lòng sông; hãy chọn ô đất kề nước."
+	if _point_cells.has(cell) or _gate_cells.has(cell) or _lot_cells.has(cell) \
+			or _ring_footprint.has(cell) or _ferry_dock_cells.has(cell):
+		return "Ô đất này đã bị công trình khác chiếm."
+	if _ferry_open_access_roads(cell).is_empty():
+		return "Bến cần có đường đi được chạm cạnh trực tiếp."
+	if _water_nodes_near_cell(cell).is_empty():
+		return "Bến cần có nước thông hành chạm cạnh trên, dưới, trái hoặc phải."
+	return ""
+
+
+func _ferry_access_roads(cell: Vector2i) -> Array[int]:
+	var result: Array[int] = []
+	for direction in GATE_DIRS:
+		var road_id := road_at(cell + direction)
+		if road_id != -1 and not _retiring_roads.has(road_id):
+			result.append(road_id)
+	return result
+
+
+func _ferry_open_access_roads(cell: Vector2i) -> Array[int]:
+	var result: Array[int] = []
+	for road_id in _ferry_access_roads(cell):
+		var road_cell := cell_of(_nodes[road_id].pos)
+		if FloodManager.depth_at(road_cell) < Config.SHALLOW_MAX:
+			result.append(road_id)
+	return result
 
 
 func _ferry_plan(cell_a: Vector2i, cell_b: Vector2i) -> Dictionary:
-	if cell_a == cell_b or not can_start_ferry(cell_a) or not _in_grid(cell_b):
-		return {}
-	if cell_is_water(cell_b) or _point_cells.has(cell_b) or _lot_cells.has(cell_b) or _ring_footprint.has(cell_b):
-		return {}
-	if not _ferry_docks_open(cell_a, cell_b) or (road_at(cell_b) == -1 and _roads >= _limit):
+	if cell_a == cell_b or not can_start_ferry(cell_a) or not can_start_ferry(cell_b):
 		return {}
 	if _ferry_pair_taken(cell_a, cell_b):
 		return {}
-	var pos_a := cell_center(cell_a)
-	var pos_b := cell_center(cell_b)
-	if not _is_water_crossing(cell_a, cell_b, pos_a, pos_b):
-		return {}
 	var water_nodes := _ferry_water_nodes(cell_a, cell_b)
-	if water_nodes.is_empty():
+	if water_nodes.size() < 2:
 		return {}
-	var length := pos_a.distance_to(_water[water_nodes.front()].pos) + pos_b.distance_to(_water[water_nodes.back()].pos)
-	for i in range(1, water_nodes.size()):
-		length += _water[water_nodes[i - 1]].pos.distance_to(_water[water_nodes[i]].pos)
-	if length < 30.0 or length > 550.0:
+	var pos_a := ferry_endpoint_position(cell_a)
+	var pos_b := ferry_endpoint_position(cell_b)
+	var length := _ferry_route_length(cell_a, cell_b, water_nodes)
+	var best_roads: Array[int] = []
+	var access_a := _ferry_open_access_roads(cell_a)
+	var access_b := _ferry_open_access_roads(cell_b)
+	var best_length := INF
+	for road_a in access_a:
+		for road_b in access_b:
+			var total_length: float = length + _nodes[road_a].pos.distance_to(pos_a) \
+					+ _nodes[road_b].pos.distance_to(pos_b)
+			if total_length < best_length:
+				best_length = total_length
+				best_roads = [road_a, road_b]
+	if length < 30.0:
 		return {}
-	return {water_nodes = water_nodes}
+	return {water_nodes = water_nodes, access_road_a = best_roads[0], access_road_b = best_roads[1]}
 
 
 func can_place_ferry(cell_a: Vector2i, cell_b: Vector2i) -> bool:
@@ -1789,22 +2210,59 @@ func _commit_ferry(cell_a: Vector2i, cell_b: Vector2i) -> int:
 	var plan := _ferry_plan(cell_a, cell_b)
 	if plan.is_empty():
 		return -1
-	var u := road_at(cell_a)
-	var v := road_at(cell_b)
-	var create_dock := v == -1
-	if create_dock:
-		v = _add_road(cell_b)
-	var route := {route_id = FERRY_EDGE_ID_BASE + _next_ferry_edge, placed_cell_a = cell_a, placed_cell_b = cell_b}
+	var route_id := FERRY_EDGE_ID_BASE + _next_ferry_edge
+	var dock_a := _create_ferry_dock(cell_a, plan.access_road_a, route_id)
+	var dock_b := _create_ferry_dock(cell_b, plan.access_road_b, route_id)
+	var route := {
+		route_id = route_id,
+		placed_cell_a = cell_a,
+		placed_cell_b = cell_b,
+		cell_a = cell_a,
+		cell_b = cell_b,
+		access_road_a = plan.access_road_a,
+		access_road_b = plan.access_road_b,
+		access_edge_ids = [dock_a.access_edge_id, dock_b.access_edge_id]
+	}
 	_next_ferry_edge += 1
-	_build_ferry_route(route, u, v, plan.water_nodes)
+	_build_ferry_route(route, dock_a.node_id, dock_b.node_id, plan.water_nodes)
 	_ferry_routes.append(route)
+	for eid in route.access_edge_ids:
+		EventBus.edge_added.emit(eid)
 	for eid in route.edge_ids:
 		EventBus.edge_added.emit(eid)
-	if create_dock:
-		_after_road_edit()
 	EventBus.ferry_routes_changed.emit()
 	_emit_ferry_inventory()
 	return route.route_id
+
+
+func _create_ferry_dock(cell: Vector2i, access_road: int, route_id: int) -> Dictionary:
+	var dock := MapNode.new()
+	dock.id = _next_ferry_dock_id
+	_next_ferry_dock_id += 1
+	dock.kind = Types.NodeKind.FERRY_DOCK
+	dock.pos = cell_center(cell)
+	var cell_index := _cell_index(cell)
+	dock.elevation = _cell_elevation[cell_index] if cell_index < _cell_elevation.size() else 0.0
+	_nodes[dock.id] = dock
+	_adj[dock.id] = []
+	_ferry_dock_nodes[dock.id] = route_id
+	_ferry_dock_cells[cell] = route_id
+
+	var access := Edge.new()
+	access.id = _next_edge_id
+	_next_edge_id += 1
+	access.node_a = access_road
+	access.node_b = dock.id
+	access.length = _nodes[access_road].pos.distance_to(dock.pos)
+	access.segment = -2
+	access.is_ferry_access = true
+	_edges[access.id] = access
+	_ferry_access_edges[access.id] = true
+	for node_id in [access_road, dock.id]:
+		if not _ferry_access_adj.has(node_id):
+			_ferry_access_adj[node_id] = []
+		_ferry_access_adj[node_id].append(access.id)
+	return {node_id = dock.id, access_edge_id = access.id}
 
 
 func _build_ferry_route(route: Dictionary, u: int, v: int, water_nodes: Array) -> void:
@@ -1826,8 +2284,7 @@ func _build_ferry_route(route: Dictionary, u: int, v: int, water_nodes: Array) -
 			_fadj[id] = []
 		_fadj[id].append(edge.id)
 	route.merge({edge_id = edge.id, edge_ids = [edge.id], node_a = u, node_b = v, route_nodes = nodes,
-		pos_a = _nodes[u].pos, pos_b = _nodes[v].pos, cell_a = cell_of(_nodes[u].pos),
-		cell_b = cell_of(_nodes[v].pos), length = edge.length, open = true}, true)
+		pos_a = _nodes[u].pos, pos_b = _nodes[v].pos, length = edge.length, open = true}, true)
 
 func _detach_ferry_edges(route: Dictionary) -> void:
 	for id in route.edge_ids:
@@ -1865,6 +2322,22 @@ func remove_ferry(route_id: int) -> bool:
 func _remove_ferry_route(route: Dictionary) -> void:
 	_ferry_routes.erase(route)
 	_detach_ferry_edges(route)
+	for access_id in route.get("access_edge_ids", []):
+		var access: Edge = get_edge(access_id)
+		if access == null:
+			continue
+		for node_id in [access.node_a, access.node_b]:
+			_ferry_access_adj.get(node_id, []).erase(access_id)
+		_ferry_access_edges.erase(access_id)
+		_edges.erase(access_id)
+		EventBus.edge_removed.emit(access_id)
+	for dock_id in [route.get("node_a", -1), route.get("node_b", -1)]:
+		_nodes.erase(dock_id)
+		_adj.erase(dock_id)
+		_fadj.erase(dock_id)
+		_ferry_dock_nodes.erase(dock_id)
+	_ferry_dock_cells.erase(route.cell_a)
+	_ferry_dock_cells.erase(route.cell_b)
 	EventBus.ferry_routes_changed.emit()
 	_refund_item(ITEM_FERRY)
 	_emit_ferry_inventory()
@@ -1880,13 +2353,56 @@ func _ferry_pair_taken(a: Vector2i, b: Vector2i, except_id := -1) -> bool:
 
 
 func _ferry_docks_open(a: Vector2i, b: Vector2i) -> bool:
-	return FloodManager.depth_at(a) < Config.SHALLOW_MAX and FloodManager.depth_at(b) < Config.SHALLOW_MAX
+	return FloodManager.depth_at(a) < Config.SHALLOW_MAX \
+			and FloodManager.depth_at(b) < Config.SHALLOW_MAX \
+			and not _ferry_open_access_roads(a).is_empty() \
+			and not _ferry_open_access_roads(b).is_empty()
 
 
 func _ferry_water_nodes(a: Vector2i, b: Vector2i) -> Array[int]:
-	var w_a := _nearest_water_node_to_cell(a, cell_center(b))
-	var w_b := _nearest_water_node_to_cell(b, cell_center(a))
-	return _find_water_path_between(w_a, w_b).node_ids
+	var starts := _water_nodes_near_cell(a)
+	var ends := _water_nodes_near_cell(b)
+	var best_nodes: Array[int] = []
+	var best_length := INF
+	for water_a in starts:
+		for water_b in ends:
+			if water_a == water_b:
+				continue
+			var path := _find_water_path_between(water_a, water_b)
+			if not path.found or path.node_ids.size() < 2:
+				continue
+			var length := _ferry_route_length(a, b, path.node_ids)
+			if length < best_length:
+				best_length = length
+				best_nodes = path.node_ids
+	return best_nodes
+
+
+func _water_nodes_near_cell(cell: Vector2i) -> Array[int]:
+	var result: Array[int] = []
+	for direction in GATE_DIRS:
+		var water_cell := cell + direction
+		var water_id := _water_at(water_cell)
+		if water_id != -1 and is_boat_route_open(water_cell):
+			result.append(water_id)
+	return result
+
+
+func _ferry_route_length(cell_a: Vector2i, cell_b: Vector2i, water_nodes: Array[int]) -> float:
+	if water_nodes.size() < 2:
+		return INF
+	var first := get_map_node(water_nodes.front())
+	var last := get_map_node(water_nodes.back())
+	if first == null or last == null:
+		return INF
+	var length := cell_center(cell_a).distance_to(first.pos) + cell_center(cell_b).distance_to(last.pos)
+	for i in range(1, water_nodes.size()):
+		var previous := get_map_node(water_nodes[i - 1])
+		var current := get_map_node(water_nodes[i])
+		if previous == null or current == null:
+			return INF
+		length += previous.pos.distance_to(current.pos)
+	return length
 
 
 func _ferry_water_open(route: Dictionary) -> bool:
@@ -1899,21 +2415,57 @@ func _ferry_water_open(route: Dictionary) -> bool:
 			return false
 	return true
 
+
+func _set_ferry_water_path(route: Dictionary, water_nodes: Array[int]) -> void:
+	var nodes: Array[int] = [int(route.node_a)]
+	nodes.append_array(water_nodes)
+	nodes.append(int(route.node_b))
+	route.route_nodes = nodes
+	route.length = _ferry_route_length(route.cell_a, route.cell_b, water_nodes)
+	var edge := get_edge(route.edge_id)
+	if edge != null:
+		edge.length = route.length
+
+
+func refresh_ferry_route(route_id: int) -> Dictionary:
+	if _editing_infrastructure:
+		return {}
+	for route in _ferry_routes:
+		if route.route_id != route_id or not _ferry_docks_open(route.cell_a, route.cell_b):
+			continue
+		var water_nodes := _ferry_water_nodes(route.cell_a, route.cell_b)
+		if water_nodes.size() < 2:
+			return {}
+		var expected_nodes: Array = [route.node_a]
+		expected_nodes.append_array(water_nodes)
+		expected_nodes.append(route.node_b)
+		var path_changed: bool = route.route_nodes != expected_nodes
+		_set_ferry_water_path(route, water_nodes)
+		var edge := get_edge(route.edge_id)
+		if edge != null:
+			route.open = true
+			edge.suspended = false
+		if path_changed:
+			EventBus.ferry_routes_changed.emit()
+		return route.duplicate(true)
+	return {}
+
+
 func _update_ferry_fallbacks() -> void:
 	if _editing_infrastructure:
 		return
 	_editing_infrastructure = true
 	var changed := false
 	for route in _ferry_routes:
-		var can_sail := _ferry_docks_open(route.cell_a, route.cell_b) and _ferry_water_open(route)
-		if not can_sail:
-			var replacement := _find_ferry_fallback(route)
-			if not replacement.is_empty():
-				_detach_ferry_edges(route)
-				_build_ferry_route(route, replacement.a, replacement.b, replacement.water_nodes)
-				EventBus.edge_added.emit(route.edge_id)
-				changed = true
-				can_sail = true
+		var water_nodes := _ferry_water_nodes(route.cell_a, route.cell_b)
+		var can_sail := _ferry_docks_open(route.cell_a, route.cell_b) and water_nodes.size() >= 2
+		var expected_nodes: Array = [route.node_a]
+		expected_nodes.append_array(water_nodes)
+		expected_nodes.append(route.node_b)
+		if can_sail and route.route_nodes != expected_nodes:
+			_set_ferry_water_path(route, water_nodes)
+			changed = true
+		can_sail = can_sail and _ferry_water_open(route)
 		if can_sail != route.open:
 			route.open = can_sail
 			var edge := get_edge(route.edge_id)
@@ -1923,67 +2475,6 @@ func _update_ferry_fallbacks() -> void:
 	if changed:
 		EventBus.ferry_routes_changed.emit()
 	_editing_infrastructure = false
-
-
-func _find_ferry_fallback(route: Dictionary) -> Dictionary:
-	var far_docks := _fallback_docks(route.node_b)
-	for u in _fallback_docks(route.node_a):
-		var a := cell_of(_nodes[u].pos)
-		for v in far_docks:
-			var b := cell_of(_nodes[v].pos)
-			if a == b or _ferry_pair_taken(a, b, route.route_id) or not _is_water_crossing(a, b, cell_center(a), cell_center(b)):
-				continue
-			var water_nodes := _ferry_water_nodes(a, b)
-			if not water_nodes.is_empty():
-				return {a = u, b = v, water_nodes = water_nodes}
-	return {}
-
-
-# Search along existing road branches for the nearest usable shore on this side.
-func _fallback_docks(start: int) -> Array[int]:
-	var start_cell := cell_of(_nodes[start].pos)
-	if FloodManager.depth_at(start_cell) < Config.SHALLOW_MAX:
-		return [start]
-	var docks: Array[int] = []
-	var pending: Array[int] = [start]
-	var seen := {start: true}
-	var head := 0
-	while head < pending.size():
-		var id := pending[head]
-		head += 1
-		var cell := cell_of(_nodes[id].pos)
-		if not cell_is_water(cell) and _ferry_docks_open(cell, cell) \
-				and _nearest_water_node_to_cell(cell, cell_center(cell)) != -1:
-			docks.append(id)
-		for eid in get_edges_of(id):
-			var other := get_edge(eid).other_end(id)
-			if seen.has(other) or _nodes[other].kind != Types.NodeKind.ROAD:
-				continue
-			var next := cell_of(_nodes[other].pos)
-			if _ring_footprint.has(next) or cell_is_water(next):
-				continue
-			seen[other] = true
-			pending.append(other)
-	return docks
-
-
-# Tìm nút nước gần nhất kề ô bờ cell hướng về phía towards
-func _nearest_water_node_to_cell(cell: Vector2i, towards: Vector2) -> int:
-	var best_id := -1
-	var best_dist := INF
-	for dy in range(-1, 2):
-		for dx in range(-1, 2):
-			if dx == 0 and dy == 0:
-				continue
-			var c := cell + Vector2i(dx, dy)
-			var w := _water_at(c)
-			if w != -1 and is_boat_route_open(c):
-				var p: Vector2 = _water[w].pos
-				var d: float = p.distance_to(towards)
-				if d < best_dist:
-					best_dist = d
-					best_id = w
-	return best_id
 
 # Tìm lộ trình đường thủy nối 2 nút nước (uốn theo sông và làm thẳng trên nước thoáng)
 func _find_water_path_between(w_a: int, w_b: int) -> PathResult:
@@ -2054,24 +2545,3 @@ func get_shore_river_direction(cell: Vector2i, preferred_water_pos: Vector2 = Ve
 				return Vector2(dx, dy).normalized()
 
 	return Vector2.ZERO
-
-func _is_water_crossing(cell_a: Vector2i, cell_b: Vector2i, pos_a: Vector2, pos_b: Vector2) -> bool:
-	var dist: float = pos_a.distance_to(pos_b)
-	var steps: int = maxi(3, int(ceil(dist / 10.0)))
-	var water_hits := 0
-	var land_cells := 0
-
-	for s in range(1, steps):
-		var t := float(s) / float(steps)
-		var p: Vector2 = pos_a.lerp(pos_b, t)
-		var c: Vector2i = cell_of(p)
-		if c == cell_a or c == cell_b:
-			continue
-		if _point_cells.has(c):
-			return false
-		if is_boat_route_open(c):
-			water_hits += 1
-		else:
-			land_cells += 1
-
-	return water_hits >= 1 and water_hits >= land_cells

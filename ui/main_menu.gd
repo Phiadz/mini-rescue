@@ -3,7 +3,7 @@ extends Control
 ## (ui/menu_map.gd), giữa màn hình là thẻ xanh đen có tên game và ba nút phẳng. Dựng bằng Control, không nướng chữ vào ảnh.
 signal start_pressed
 signal guide_pressed
-signal audio_pressed
+signal settings_pressed
 signal volume_changed(value: float)
 
 const Style = preload("res://ui/style.gd")
@@ -82,8 +82,8 @@ func _build_buttons() -> void:
 	var guide := _button("HƯỚNG DẪN", y, BUTTON_BG, 28, INK)
 	guide.pressed.connect(func() -> void: guide_pressed.emit())
 	y += BUTTON_H + BUTTON_GAP
-	var audio := _button("ÂM LƯỢNG", y, BUTTON_BG, 28, INK)
-	audio.pressed.connect(func() -> void: audio_pressed.emit())
+	var settings := _button("CÀI ĐẶT", y, BUTTON_BG, 28, INK)
+	settings.pressed.connect(func() -> void: settings_pressed.emit())
 
 
 # Nút phẳng: giữ hiệu ứng rê chuột, bấm và tiếng của Style.button, chỉ đổi màu nền, viền, chữ.

@@ -27,11 +27,15 @@ const LABEL_FONT := preload('res://assets/fonts/BeVietnamPro-Regular.ttf')
 
 var _icons := {}  # tên icon -> Texture2D, hoặc null nếu không có file
 
-# Nhãn số xe đang đỗ ở mỗi kho (xe trong kho ẩn đi nên cần nhãn này). Node con riêng để chỉ vẽ lại nhãn khi xe đổi trạng thái.
-const BADGE_ICON := Vector2(15, 10)
+# Thông tin kho chỉ hiện khi rê chuột lên kho hoặc cầu tàu của nó.
+const BADGE_ICON := Vector2(14, 14)
+const BADGE_HEIGHT := 24.0
 const BADGE_FONT_SIZE := 12
-const BADGE_FILL := Color(1, 1, 1, 0.92)
-const BADGE_BORDER := Color('#b9cdd6')
+const BADGE_FILL := Color('#172a34')
+const BADGE_BORDER := Color('#91aeb8')
+const BADGE_TEXT := Color('#f4f0e7')
+const FOOD_ICON := preload('res://assets/icons/sos.svg')
+const MEDICAL_ICON := preload('res://assets/icons/sos_medical.svg')
 const TRUCK_ICON := preload('res://assets/icons/truck.svg')
 const BOAT_ICON := preload('res://assets/icons/boat.svg')
 var _badges := Node2D.new()
@@ -41,9 +45,11 @@ const SHOW_NAMES := false
 const HOVER_PAD := 4.0  # rê chuột trong bán kính icon cộng chừng này px thì hiện tên
 var _hover := Node2D.new()
 var _hover_id := -1
+var _hover_hub_id := -1
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	EventBus.game_started.connect(queue_redraw)
 	EventBus.point_added.connect(queue_redraw.unbind(1))
 	EventBus.road_changed.connect(_on_road_changed)  # lối vào khu, nhà xoay theo đường vừa nối
@@ -53,22 +59,30 @@ func _ready() -> void:
 	EventBus.game_started.connect(_badges.queue_redraw)
 	EventBus.vehicle_added.connect(_badges.queue_redraw.unbind(3))
 	EventBus.vehicle_state_changed.connect(_badges.queue_redraw.unbind(2))
+	EventBus.stock_changed.connect(_badges.queue_redraw.unbind(3))
 	add_child(_hover)
 	_hover.draw.connect(_draw_hover)
 	EventBus.game_started.connect(func() -> void:
 		_hover_id = -1
+		_hover_hub_id = -1
 		_hover.queue_redraw())
 	queue_redraw()
 
 
 # Rê chuột: tìm điểm có tên dưới con trỏ, đổi thì chỉ vẽ lại nhãn tên. Không chặn sự kiện (EdgeDrawer vẫn nhận chuột).
 func _input(event: InputEvent) -> void:
-	if SHOW_NAMES or not event is InputEventMouseMotion:
+	if not event is InputEventMouseMotion:
 		return
-	var id := _named_point_at(get_local_mouse_position())
-	if id != _hover_id:
-		_hover_id = id
-		_hover.queue_redraw()
+	var mouse_pos := get_local_mouse_position()
+	if not SHOW_NAMES:
+		var id := _named_point_at(mouse_pos)
+		if id != _hover_id:
+			_hover_id = id
+			_hover.queue_redraw()
+	var hub_id := _hub_or_port_at(mouse_pos)
+	if hub_id != _hover_hub_id:
+		_hover_hub_id = hub_id
+		_badges.queue_redraw()
 
 
 # Điểm có tên (kho, khu) gần p nhất trong bán kính icon của nó, hoặc -1.
@@ -84,6 +98,30 @@ func _named_point_at(p: Vector2) -> int:
 			best = id
 			best_d = d
 	return best
+
+
+func _hub_or_port_at(p: Vector2) -> int:
+	for id in GraphManager.get_node_ids():
+		var hub := GraphManager.get_map_node(id)
+		if hub == null or hub.kind != Types.NodeKind.HUB:
+			continue
+		if hub.pos.distance_to(p) <= HUB_ICON_SIZE / 2.0 + HOVER_PAD:
+			return id
+		var docks := GraphManager.get_dock_nodes(id)
+		for dock_id in RescueManager.dock_slot_nodes(id):
+			if not docks.has(dock_id):
+				continue
+			var dock := GraphManager.get_map_node(dock_id)
+			if dock == null:
+				continue
+			if dock.pos.distance_to(p) <= 14.0:
+				return id
+			var direction := (dock.pos - hub.pos).normalized()
+			var pier_start := hub.pos + direction * (HUB_ICON_SIZE / 2.0 - 6.0)
+			var pier_end := dock.pos - direction * 8.0
+			if Geometry2D.get_closest_point_to_segment(p, pier_start, pier_end).distance_to(p) <= 7.0:
+				return id
+	return -1
 
 
 func _draw_hover() -> void:
@@ -293,34 +331,45 @@ func _on_edge_state(edge_id: int, _state: int) -> void:
 
 
 func _draw_badges() -> void:
-	for id in GraphManager.get_node_ids():
-		var n := GraphManager.get_map_node(id)
-		if n == null or n.kind != Types.NodeKind.HUB:
-			continue
-		var items := []
-		for type in [Types.VehicleType.TRUCK, Types.VehicleType.BOAT]:
-			if RescueManager.get_home_count(id, type) > 0:
-				items.append([TRUCK_ICON if type == Types.VehicleType.TRUCK else BOAT_ICON, str(RescueManager.get_idle_count(id, type))])
-		if items.is_empty():
-			continue
-		var widths := []
-		var total := 4.0
-		for it in items:
-			var w: float = BADGE_ICON.x + 2.0 + LABEL_FONT.get_string_size(it[1], HORIZONTAL_ALIGNMENT_LEFT, -1, BADGE_FONT_SIZE).x + 4.0
-			widths.append(w)
-			total += w
-		# Giữa, phía trên icon kho (bãi đỗ ở bên cạnh); bãi ở phía trên thì đặt sang trái icon.
-		var top_left := n.pos + Vector2(-total / 2.0, -HUB_ICON_SIZE / 2.0 - 20.0)
-		if n.gate == Vector2i(0, -1):
-			top_left = n.pos + Vector2(-HUB_ICON_SIZE / 2.0 - total - 2.0, -8.0)
-		var box := StyleBoxFlat.new()
-		box.bg_color = BADGE_FILL
-		box.border_color = BADGE_BORDER
-		box.set_border_width_all(1)
-		box.set_corner_radius_all(7)
-		_badges.draw_style_box(box, Rect2(top_left, Vector2(total, 16)))
-		var x := top_left.x + 4.0
-		for i in items.size():
-			_badges.draw_texture_rect(items[i][0], Rect2(Vector2(x, top_left.y + 3.0), BADGE_ICON), false)
-			_badges.draw_string(LABEL_FONT, Vector2(x + BADGE_ICON.x + 2.0, top_left.y + 12.5), items[i][1], HORIZONTAL_ALIGNMENT_LEFT, -1, BADGE_FONT_SIZE, LABEL_COLOR)
-			x += widths[i]
+	if _hover_hub_id == -1:
+		return
+	var hub := GraphManager.get_map_node(_hover_hub_id)
+	if hub == null or hub.kind != Types.NodeKind.HUB:
+		return
+	var items := [
+		[FOOD_ICON, str(RescueManager.get_stock(_hover_hub_id, Types.SupplyType.FOOD))],
+		[MEDICAL_ICON, str(RescueManager.get_stock(_hover_hub_id, Types.SupplyType.MEDICAL))],
+		[TRUCK_ICON, str(RescueManager.get_idle_count(_hover_hub_id, Types.VehicleType.TRUCK))],
+		[BOAT_ICON, str(RescueManager.get_idle_count(_hover_hub_id, Types.VehicleType.BOAT))],
+	]
+	var widths: Array[float] = []
+	var total := 16.0 + 10.0
+	for i in items.size():
+		var text_width: float = LABEL_FONT.get_string_size(items[i][1], HORIZONTAL_ALIGNMENT_LEFT, -1, BADGE_FONT_SIZE).x
+		var width := BADGE_ICON.x + 3.0 + text_width + 5.0
+		widths.append(width)
+		total += width
+	var top_left := hub.pos + Vector2(-total / 2.0, -HUB_ICON_SIZE / 2.0 - BADGE_HEIGHT - 4.0)
+	if hub.gate == Vector2i(0, -1):
+		top_left = hub.pos + Vector2(-HUB_ICON_SIZE / 2.0 - total - 6.0, -BADGE_HEIGHT / 2.0)
+	var box := StyleBoxFlat.new()
+	box.bg_color = BADGE_FILL
+	box.border_color = BADGE_BORDER
+	box.set_border_width_all(1)
+	box.set_corner_radius_all(8)
+	_badges.draw_style_box(box, Rect2(top_left, Vector2(total, BADGE_HEIGHT)))
+	var x := top_left.x + 8.0
+	for i in items.size():
+		if i == 2:
+			var divider_x := x + 5.0
+			_badges.draw_line(Vector2(divider_x, top_left.y + 5.0),
+					Vector2(divider_x, top_left.y + BADGE_HEIGHT - 5.0), BADGE_BORDER, 1.0)
+			x += 10.0
+		var icon: Texture2D = items[i][0]
+		var icon_scale := minf(BADGE_ICON.x / icon.get_width(), BADGE_ICON.y / icon.get_height())
+		var icon_size := Vector2(icon.get_width(), icon.get_height()) * icon_scale
+		var icon_rect := Rect2(Vector2(x, top_left.y + 5.0) + (BADGE_ICON - icon_size) / 2.0, icon_size)
+		_badges.draw_texture_rect(icon, icon_rect, false)
+		_badges.draw_string(LABEL_FONT, Vector2(x + BADGE_ICON.x + 3.0, top_left.y + 16.5),
+				items[i][1], HORIZONTAL_ALIGNMENT_LEFT, -1, BADGE_FONT_SIZE, BADGE_TEXT)
+		x += widths[i]

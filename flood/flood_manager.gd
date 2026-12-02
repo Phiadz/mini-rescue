@@ -359,13 +359,13 @@ func _limited_depth(i: int, surface: float, limit: float) -> float:
 
 
 # Mỗi cạnh ngập theo nước tại chính hai ô nó nối (độ sâu trung bình hai ô), nên đường đổi màu đúng chỗ
-# nước phủ. Cảnh báo mỗi mức lấy cạnh sắp đổi trạng thái sớm nhất trong đoạn.
+# nước phủ. Cảnh báo được tính riêng cho từng cạnh để chỉ nháy phần sắp đổi trạng thái.
 func _update_edges() -> void:
 	if not has_node("/root/GraphManager"):
 		return
 	_ensure_hydraulic_distance()
 	var warnings := {}
-	for eid in GraphManager.get_edge_ids():
+	for eid in GraphManager.get_edge_ids(true):
 		var e = GraphManager.get_edge(eid)
 		if e == null:
 			continue
@@ -373,8 +373,8 @@ func _update_edges() -> void:
 		var state := state_for_depth(_mean_depth(cells))
 		if e.state != state:
 			GraphManager.set_edge_state(eid, state)
-		var key: int = e.segment if e.segment >= 0 else -1 - eid
-		_collect_warning(warnings, key, eid, cells, state)
+		if not e.pending_removal:
+			_collect_warning(warnings, eid, eid, cells, state)
 	GraphManager.refresh_boat_depth()
 	for key in warnings:
 		_warned[key] = true
@@ -393,7 +393,7 @@ func _mean_depth(cells: Array) -> float:
 
 # Số giây tới khi cạnh sang trạng thái kế tiếp. Sang SHALLOW: ngay khi một trong các ô bắt đầu ngập.
 # Sang DEEP: khi độ sâu trung bình tới SHALLOW_MAX, theo tốc độ dâng trung bình của các ô.
-# Khóa cảnh báo theo đoạn (key), nên cả đoạn chỉ cảnh báo một lần cho mỗi mức.
+# Khóa cảnh báo theo cạnh (key), nên chỉ phần sắp đổi trạng thái được cảnh báo một lần cho mỗi mức.
 func _collect_warning(warnings: Dictionary, key: int, edge_id: int, cells: Array, state: int) -> void:
 	if state >= Types.EdgeState.DEEP or _last_dt <= 0.0 or cells.is_empty():
 		return

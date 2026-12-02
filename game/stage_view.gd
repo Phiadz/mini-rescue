@@ -20,7 +20,7 @@ const ZOOM_STEP := 1.15       # hệ số mỗi nấc con lăn chuột
 const EDGE_SCROLL_MARGIN := 24.0
 const CAMERA_PAN_SPEED := 700.0  # tốc độ màn hình px/giây, độc lập với zoom
 
-## Chỉ cho zoom tay khi đang trong lượt chơi (PLAYING / WAVE_BREAK); scene test có thể tắt cờ này.
+## Chỉ cho điều khiển camera trong lượt chơi (PLAYING / WAVE_BREAK / PAUSED); scene test có thể tắt cờ này.
 @export var only_in_round := true
 
 var camera := Camera2D.new()
@@ -32,6 +32,7 @@ var _current_stage := {"center": [MAP_SIZE.x / 2.0, MAP_SIZE.y / 2.0], "zoom": 1
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	_backdrop = Node2D.new()
 	_backdrop.name = "Backdrop"
 	_backdrop.z_index = -100
@@ -54,8 +55,6 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	if get_tree() != null and get_tree().paused:
-		return
 	if only_in_round and not _in_round():
 		return
 	if _tween != null and _tween.is_running():
@@ -212,8 +211,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if mb.button_index != MOUSE_BUTTON_WHEEL_UP and mb.button_index != MOUSE_BUTTON_WHEEL_DOWN:
 		return
-	if get_tree() != null and get_tree().paused:
-		return
 	if only_in_round and not _in_round():
 		return
 	var step_scale := ZOOM_STEP if mb.button_index == MOUSE_BUTTON_WHEEL_UP else (1.0 / ZOOM_STEP)
@@ -246,7 +243,11 @@ func _viewport_size() -> Vector2:
 func _in_round() -> bool:
 	if not has_node("/root/GameManager"):
 		return true
-	return GameManager.state == Types.GameState.PLAYING or GameManager.state == Types.GameState.WAVE_BREAK
+	return GameManager.state in [
+		Types.GameState.PLAYING,
+		Types.GameState.WAVE_BREAK,
+		Types.GameState.PAUSED,
+	]
 
 
 func _set_fog(r: Rect2) -> void:

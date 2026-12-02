@@ -8,6 +8,7 @@ extends Node
 const FIXTURE_MAP := 'res://data/map_01.json'  # bản đồ cố định cho test
 
 @onready var _drawer: Node2D = $'../EdgeDrawer'
+@onready var _nodes: Node2D = $'../NodeLayer'
 
 var _passed := 0
 var _failed := 0
@@ -24,6 +25,15 @@ func _run() -> void:
 
 	print('\n== Bản đồ')
 	_check(GraphManager.get_node_ids().size() == 10, 'nạp đủ 10 điểm')
+	await _move(_pos(0))
+	_check(_nodes._hover_hub_id == 0, 'rê lên kho thì hiện thông tin kho')
+	await _move(_at(25, 2))
+	_check(_nodes._hover_hub_id == -1, 'rê khỏi kho thì ẩn thông tin kho')
+	for dock_id in RescueManager.dock_slot_nodes(0):
+		if GraphManager.get_dock_nodes(0).has(dock_id):
+			await _move(_pos(dock_id))
+			_check(_nodes._hover_hub_id == 0, 'rê lên cầu tàu thì hiện thông tin kho')
+			break
 
 	print('\n== Tô đường')
 	await _drag(_pos(0), _pos(3))

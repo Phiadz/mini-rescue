@@ -25,6 +25,7 @@ func _ready() -> void:
 func _run() -> void:
 	_test_river()
 	_test_on_water()
+	_test_boat_acceleration()
 	_test_flood_links()
 	_test_under_bridge()
 	_test_flood_area()
@@ -120,6 +121,33 @@ func _test_on_water() -> void:
 	var nodes: Array = GraphManager._water.keys()
 	var off := nodes.filter(func(id: int) -> bool: return not _river(GraphManager.get_map_node(id).pos))
 	_check(off.is_empty(), 'mọi nút nước (%d nút) nằm trên sông%s' % [nodes.size(), '' if off.is_empty() else ', lệch: %s' % str(off)])
+	var diagonal_docks: Array[int] = []
+	for point_id in GraphManager._points:
+		var point_cell := GraphManager.cell_of(GraphManager.get_map_node(point_id).pos)
+		for eid in GraphManager._badj.get(point_id, []):
+			var water_id: int = GraphManager.get_edge(eid).other_end(point_id)
+			if not GraphManager._water.has(water_id) or water_id >= GraphManager.WATER_VIA_BASE:
+				continue
+			var delta: Vector2i = point_cell - GraphManager._water_cell(water_id)
+			if absi(delta.x) + absi(delta.y) != 1:
+				diagonal_docks.append(point_id)
+	_check(diagonal_docks.is_empty(), 'bến ca-nô của các điểm chỉ nối nước kề cạnh, không nối chéo 3×3 (%s)' % str(diagonal_docks))
+	var diagonal_only_points: Array[int] = []
+	var points_with_diagonal_docks: Array[int] = []
+	for point_id in GraphManager._points:
+		var point_cell := GraphManager.cell_of(GraphManager.get_map_node(point_id).pos)
+		var has_cardinal_water := false
+		var has_diagonal_water := false
+		for direction in GraphManager.GATE_DIRS:
+			has_cardinal_water = has_cardinal_water or GraphManager._water_at(point_cell + direction) != -1
+		for direction in [Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]:
+			has_diagonal_water = has_diagonal_water or GraphManager._water_at(point_cell + direction) != -1
+		if has_diagonal_water and not has_cardinal_water:
+			diagonal_only_points.append(point_id)
+			if not GraphManager.get_dock_nodes(point_id).is_empty():
+				points_with_diagonal_docks.append(point_id)
+	_check(not diagonal_only_points.is_empty() and points_with_diagonal_docks.is_empty(),
+			'điểm chỉ có nước chéo không tạo bến ca-nô (%s)' % str(diagonal_only_points))
 	# Mỗi đoạn sông giữa hai nút ô: đi thẳng, hoặc vòng qua một nút điểm gãy (chấm cả đường gấp khúc như lúc tính dữ liệu).
 	var low := 0
 	var worst := 1.0
@@ -208,6 +236,38 @@ func _test_on_water() -> void:
 	var parked := RescueManager._vehicles.values().filter(func(x) -> bool: return x.type == BOAT and x.slot >= 0)
 	_check(not parked.is_empty() and parked.all(func(x) -> bool: return _river(x.position)), 'ca-nô đang đỗ ở bến nằm trên nước')
 
+func _test_boat_acceleration() -> void:
+	print('\n== Ca-nô tăng tốc dần khi xuất phát')
+	_fresh_saigon()
+	var water_edge: Edge = null
+	for edge_id in GraphManager._boat_edges:
+		var candidate: Edge = GraphManager.get_edge(edge_id)
+		var start_node: MapNode = GraphManager.get_map_node(candidate.node_a)
+		var end_node: MapNode = GraphManager.get_map_node(candidate.node_b)
+		if candidate.boat_only and start_node.kind == Types.NodeKind.WATER \
+				and end_node.kind == Types.NodeKind.WATER:
+			water_edge = candidate
+			break
+	_check(water_edge != null, 'Tìm được cạnh sông để kiểm tra gia tốc')
+	if water_edge == null:
+		return
+
+	var boat := RescueManager.Vehicle.new()
+	boat.type = BOAT
+	boat.current_node = water_edge.node_a
+	boat.position = GraphManager.get_map_node(water_edge.node_a).pos
+	var path := PathResult.new()
+	path.found = true
+	path.node_ids = [water_edge.node_a, water_edge.node_b]
+	path.edge_ids = [water_edge.id]
+	boat.path = path
+	boat.advance(0.1)
+	var distance := boat.position.distance_to(GraphManager.get_map_node(water_edge.node_a).pos)
+	_check(Config.ACCELERATION[BOAT] == 95.0 and boat.current_speed > 0.0
+			and boat.current_speed < Config.BOAT_SPEED and distance > 0.0
+			and distance < Config.BOAT_SPEED * 0.1,
+			'Ca-nô có gia tốc và tăng tốc dần thay vì đạt tốc độ tối đa tức thì')
+	boat.free()
 
 # Hai ô đất kề nhau a, b: b sát phần sông thông ra Cát Lái (kề 8 hướng), a không sát ô ca-nô nào; cả hai cách mọi
 # điểm từ 2 ô trở lên để không đụng ô điểm hay ô cổng.

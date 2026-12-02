@@ -1,4 +1,6 @@
 extends Control
+signal settings_pressed
+signal restart_pressed
 ## Gameplay HUD tối giản, tối màu, icon-first (Owner: B).
 ## - Tỉ lệ chuẩn cho viewport 16:10 (1920×1200, thu nhỏ mượt ở 1280×800 và 1280×720).
 ## - Dùng icon vector sắc nét (HudIcon) + font BeVietnamPro (MSDF), không dùng ký tự Unicode dễ vỡ font.
@@ -36,8 +38,6 @@ const COLOR_MINT := Color("#5ee3b0")
 const COLOR_WARN := Color("#ff8a3d")
 const COLOR_DANGER := Color("#ff6b6b")
 
-const BADGE_SIZE := Vector2(138, 34)
-const BADGE_OFFSET := 56.0
 const RECEDE_CHIP_TIME := 3.0
 const FERRY_CHIP_TIME := 2.8
 
@@ -105,6 +105,11 @@ class HudIcon extends Control:
 					c + Vector2(s * 0.48, -s * 0.08),
 				])
 				draw_polyline(body, color, 2.2, true)
+			&"settings":
+				draw_circle(c, s * 0.48, color, false, 2.2, true)
+				for i in range(8):
+					var direction := Vector2.RIGHT.rotated(TAU * float(i) / 8.0)
+					draw_line(c + direction * s * 0.54, c + direction * s * 0.78, color, 2.2, true)
 			&"star":
 				var pts := PackedVector2Array()
 				for i in 10:
@@ -261,7 +266,6 @@ var _log_min := INF
 
 var countdown: float = Config.WAVE_DURATION
 var enabled: bool = false
-var badges: Dictionary = {}  # hub_id -> [food Label, medical Label]
 
 var _active_tool: int = TOOL_ROAD
 var _last_draw_tool: int = TOOL_ROAD
@@ -359,7 +363,7 @@ func _build_top_left_menu() -> void:
 	menu_dropdown.offset_left = 20
 	menu_dropdown.offset_top = 80
 	menu_dropdown.offset_right = 248
-	menu_dropdown.offset_bottom = 206
+	menu_dropdown.offset_bottom = 264
 	menu_dropdown.add_theme_stylebox_override("panel", _style_pill(COLOR_BG, COLOR_BORDER, 14, 2))
 	menu_dropdown.mouse_filter = Control.MOUSE_FILTER_STOP
 	menu_dropdown.visible = false
@@ -378,12 +382,17 @@ func _build_top_left_menu() -> void:
 	vbox.add_child(_make_menu_row_button(&"restart", "Chơi lại", func() -> void:
 		menu_dropdown.visible = false
 		menu_arrow_icon.set_icon(&"chevron_left", COLOR_INK)
-		GameManager.restart()
+		restart_pressed.emit()
 	))
 	vbox.add_child(_make_menu_row_button(&"home", "Menu chính", func() -> void:
 		menu_dropdown.visible = false
 		menu_arrow_icon.set_icon(&"chevron_left", COLOR_INK)
 		GameManager.exit_to_menu()
+	))
+	vbox.add_child(_make_menu_row_button(&"settings", "Cài đặt", func() -> void:
+		menu_dropdown.visible = false
+		menu_arrow_icon.set_icon(&"chevron_left", COLOR_INK)
+		settings_pressed.emit()
 	))
 
 
@@ -550,7 +559,7 @@ func _build_alert_chip() -> void:
 
 	alert_text_label = Label.new()
 	row.add_child(alert_text_label)
-	alert_text_label.text = "SẮP NGẬP"
+	alert_text_label.text = SettingsManager.text("SẮP NGẬP")
 	alert_text_label.add_theme_font_override("font", FONT_BOLD)
 	alert_text_label.add_theme_font_size_override("font_size", 19)
 	alert_text_label.add_theme_color_override("font_color", COLOR_INK)
@@ -729,7 +738,6 @@ func _connect_signals() -> void:
 	EventBus.wave_started.connect(_on_wave)
 	EventBus.break_started.connect(_on_break)
 	EventBus.water_level_changed.connect(_on_water)
-	EventBus.stock_changed.connect(_on_stock)
 	EventBus.flood_warning.connect(_on_warning)
 	EventBus.active_tool_changed.connect(_on_tool_changed)
 	if EventBus.has_signal("ferry_routes_changed"):
@@ -752,7 +760,6 @@ func _on_game_started() -> void:
 	score_label.text = "0"
 	_sync_mode_buttons()
 	_sync_clock_buttons(true)
-	_build_badges()
 
 
 func _on_game_state_changed(state: int) -> void:
@@ -767,30 +774,6 @@ func _on_tool_changed(tool_id: int) -> void:
 	if tool_id != TOOL_ERASE:
 		_last_draw_tool = tool_id
 	_sync_mode_buttons()
-
-
-# Nhãn tồn kho gọn dưới mỗi Kho trên bản đồ (sắc nét ở 1920×1200)
-func _build_badges() -> void:
-	for pair in badges.values():
-		if is_instance_valid(pair[0].get_parent()):
-			pair[0].get_parent().queue_free()
-	badges.clear()
-	for id in GraphManager.get_node_ids():
-		var n = GraphManager.get_map_node(id)
-		if n == null or n.kind != Types.NodeKind.HUB:
-			continue
-		var at: Vector2 = n.pos + Vector2(-BADGE_SIZE.x / 2.0, BADGE_OFFSET)
-		var pill := Style.rect(self, at.x, at.y, BADGE_SIZE.x, BADGE_SIZE.y, Color(0.07, 0.12, 0.17, 0.92), COLOR_BORDER, 16)
-		var food := Style.text(pill, "", 8, 0, 60, BADGE_SIZE.y, 18, COLOR_GOLD, true)
-		var med := Style.text(pill, "", 70, 0, 60, BADGE_SIZE.y, 18, COLOR_CYAN, true)
-		food.add_theme_font_override("font", FONT_BOLD)
-		med.add_theme_font_override("font", FONT_BOLD)
-		food.autowrap_mode = TextServer.AUTOWRAP_OFF
-		med.autowrap_mode = TextServer.AUTOWRAP_OFF
-		badges[id] = [food, med]
-		pill.set_meta("anchor", n.pos + Vector2(0.0, BADGE_OFFSET))
-		for supply in [Types.SupplyType.FOOD, Types.SupplyType.MEDICAL]:
-			_on_stock(id, supply, RescueManager.get_stock(id, supply))
 
 
 func _tick_fps() -> void:
@@ -825,11 +808,6 @@ func _tick_fps() -> void:
 
 
 func _process(delta: float) -> void:
-	var xf := get_viewport().get_canvas_transform()
-	for pair in badges.values():
-		var pill: Control = pair[0].get_parent()
-		if is_instance_valid(pill):
-			pill.position = xf * (pill.get_meta("anchor") as Vector2) - Vector2(BADGE_SIZE.x * 0.5, 0.0)
 	_tick_fps()
 	_sync_clock_buttons(false)
 
@@ -855,21 +833,21 @@ func _update_alert_chip() -> void:
 		if _alert_mode != "warn":
 			_alert_mode = "warn"
 			alert_icon.set_icon(&"alert_tri", COLOR_WARN)
-			alert_text_label.text = "SẮP NGẬP"
+			alert_text_label.text = SettingsManager.text("SẮP NGẬP")
 			alert_chip.add_theme_stylebox_override("panel", _style_pill(Color(0.28, 0.08, 0.06, 0.94), COLOR_WARN, 20, 2))
 	elif _recede_time > 0.0:
 		alert_chip.visible = true
 		if _alert_mode != "recede":
 			_alert_mode = "recede"
 			alert_icon.set_icon(&"arrow_down", COLOR_MINT)
-			alert_text_label.text = "NƯỚC RÚT"
+			alert_text_label.text = SettingsManager.text("NƯỚC RÚT")
 			alert_chip.add_theme_stylebox_override("panel", _style_pill(Color(0.06, 0.20, 0.18, 0.92), COLOR_MINT, 20, 2))
 	elif _ferry_time > 0.0:
 		alert_chip.visible = true
 		if _alert_mode != "ferry":
 			_alert_mode = "ferry"
 			alert_icon.set_icon(&"diamond", COLOR_CYAN)
-			alert_text_label.text = "PHÀ MỚI"
+			alert_text_label.text = SettingsManager.text("PHÀ MỚI")
 			alert_chip.add_theme_stylebox_override("panel", _style_pill(Color(0.06, 0.18, 0.25, 0.92), COLOR_CYAN, 20, 2))
 	else:
 		alert_chip.visible = false
@@ -917,15 +895,6 @@ func _on_water(level: float) -> void:
 	var col := COLOR_MINT if _receding else (COLOR_WARN if level >= 65.0 else COLOR_CYAN)
 	water_label.add_theme_color_override("font_color", col)
 	water_icon.set_icon(&"arrow_down" if _receding else &"wave", col)
-
-
-func _on_stock(hub_id: int, supply: int, qty: int) -> void:
-	if not badges.has(hub_id):
-		return
-	if supply == Types.SupplyType.FOOD:
-		badges[hub_id][0].text = "LT %d" % qty
-	else:
-		badges[hub_id][1].text = "YT %d" % qty
 
 
 func _on_warning(_edge_id: int, _seconds_left: float) -> void:

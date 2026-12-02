@@ -23,6 +23,7 @@ GraphManager="*uid://dnb12cxwvhp4q"
 FloodManager="*uid://btcvpxwh7j2m7"
 RescueManager="*uid://bxbarfv64srnj"
 AudioManager="*uid://c3x1o8vkkt1a3"
+SettingsManager="*res://autoload/settings_manager.gd"
 GameManager="*uid://xc7exu8bb0im"
 
 [debug]

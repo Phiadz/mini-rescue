@@ -34,6 +34,8 @@ var _current_ui_fit: float = 1.0
 var current_view: String = "menu"
 var _draft_has_offers := false
 var _draft_sync_ticket := 0
+var _settings_from_menu := false
+var _settings_resume_game := false
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -84,25 +86,29 @@ func _ready() -> void:
 
 	menu.connect("start_pressed", _start)
 	menu.connect("guide_pressed", func() -> void: _show("guide"))
-	menu.connect("audio_pressed", func() -> void: _show("audio"))
-	audio.connect("back_pressed", func() -> void: _show("menu"))
+	menu.connect("settings_pressed", _open_settings)
+	audio.connect("back_pressed", _close_settings)
 	menu.connect("volume_changed", func(value: float) -> void: AudioManager.set_volume(&"Master", value))
 	guide.connect("back_pressed", func() -> void: _show("menu"))
 	guide.connect("start_pressed", _start)
 	hud.connect("pause_pressed", _pause)
+	hud.connect("restart_pressed", _restart)
 	pause.connect("resume_pressed", _resume)
 	pause.connect("restart_pressed", _restart)
 	pause.connect("menu_pressed", _return_to_menu)
 	ending.connect("restart_pressed", _restart)
 	ending.connect("menu_pressed", _return_to_menu)
 	ending.connect("survey_pressed", _survey)
+	hud.connect("settings_pressed", _open_settings)
 
 	EventBus.game_started.connect(_on_started)
 	EventBus.game_state_changed.connect(_on_game_state_changed)
+	SettingsManager.language_changed.connect(_on_language_changed)
 	if EventBus.has_signal("card_offers_ready"):
 		EventBus.connect("card_offers_ready", _on_card_offers_ready)
 	EventBus.game_won.connect(_on_won)
 	EventBus.game_lost.connect(_on_lost)
+	_on_language_changed()
 	_show("menu")
 
 # Bong bóng SOS và cảnh báo ngập vẽ theo tọa độ bản đồ: theo camera (vùng chơi theo đợt và zoom con trỏ).
@@ -272,14 +278,40 @@ func _show(name: String) -> void:
 	_set_legacy_visible(pause, name == "pause")
 	reward.visible = name == "reward"
 	_set_legacy_visible(ending, name == "end")
-	_set_legacy_visible(audio, name == "audio")
+	_set_legacy_visible(audio, name == "settings")
 	sos.visible = name in ["hud", "pause", "reward"]
 	flood_overlay.visible = name in ["hud", "pause", "reward"]
-	_screen_backdrop.visible = name in ["menu", "guide", "audio"]
-	_modal_backdrop.visible = name in ["pause", "end", "audio"]
+	_screen_backdrop.visible = name in ["menu", "guide", "settings"]
+	_modal_backdrop.visible = name in ["pause", "end", "settings"]
 	hud.set("enabled", name == "hud")
 	if debug_panel != null:
 		debug_panel.call("set_game_active", name in ["hud", "pause"])
+
+
+func _open_settings() -> void:
+	_settings_from_menu = current_view == "menu"
+	_settings_resume_game = not _settings_from_menu and GameManager.state == Types.GameState.PLAYING
+	if _settings_resume_game:
+		GameManager.pause_game()
+	_show("settings")
+
+
+func _close_settings() -> void:
+	var return_to_menu := _settings_from_menu
+	var resume := _settings_resume_game
+	_settings_from_menu = false
+	_settings_resume_game = false
+	if resume:
+		GameManager.resume_game()
+	_show("menu" if return_to_menu else "hud")
+
+
+func _on_language_changed() -> void:
+	for screen in [menu, guide, hud, pause, reward, ending, audio, debug_panel]:
+		if is_instance_valid(screen):
+			SettingsManager.localize_tree(screen)
+	if audio != null and audio.has_method("_refresh_text"):
+		audio.call("_refresh_text")
 
 func _start() -> void:
 	# Button activation is a user gesture; web browsers then allow music playback.
@@ -288,6 +320,8 @@ func _start() -> void:
 
 func _on_started() -> void:
 	_draft_has_offers = false
+	_draft_sync_ticket += 1
+	reward.call("reset_for_new_run")
 	var card_draft_state := _card_draft_state()
 	if card_draft_state != -1 and GameManager.state == card_draft_state:
 		_open_card_draft()
@@ -301,6 +335,7 @@ func _resume() -> void:
 	GameManager.resume_game()
 
 func _restart() -> void:
+	AudioManager.play_bgm(&"game_bgm")
 	GameManager.restart()
 
 func _return_to_menu() -> void:
@@ -341,6 +376,7 @@ func _on_card_offers_ready(offers: Array) -> void:
 	_draft_sync_ticket += 1
 	_draft_has_offers = true
 	reward.call("set_offers", offers)
+	SettingsManager.localize_tree(reward)
 	if GameManager.state != Types.GameState.WON and GameManager.state != Types.GameState.LOST:
 		_show("reward")
 

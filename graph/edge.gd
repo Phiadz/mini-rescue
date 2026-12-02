@@ -9,8 +9,11 @@ var elevation: float = 0.0   # độ cao chung của cả đoạn chứa cạnh 
 var segment: int = -1        # id đoạn, GraphManager tính lại mỗi lần tô hoặc xóa ô
 var state: int = 0           # Types.EdgeState: 0 DRY, 1 SHALLOW, 2 DEEP
 var boat_only := false       # cạnh chỉ dành cho ca-nô: xe tải không đi được
+var is_ferry_access := false
 var is_highway := false
+var is_roundabout := false
 var suspended := false
+var pending_removal := false
 var curve := PackedVector2Array()
 var highway_ramp_start_length := 0.0
 var highway_ramp_end_length := 0.0
@@ -29,6 +32,8 @@ func speed_factor(vehicle_type: int) -> float:
 		if vehicle_type != Types.VehicleType.BOAT:
 			return 0.75  # xe đường bộ (tải, xe máy, ô tô) qua phà chạy 75% tốc độ an toàn
 		return 0.0      # ca-nô không dùng cạnh phà
+	if is_ferry_access and vehicle_type == Types.VehicleType.BOAT:
+		return 0.0
 	if boat_only != (vehicle_type == Types.VehicleType.BOAT):
 		return 0.0  # Boats and road vehicles use only their respective graph layers.
 	return Config.SPEED_FACTOR[vehicle_type][state]

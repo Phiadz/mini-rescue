@@ -39,7 +39,7 @@ func _test_placement_hint_text() -> void:
 	print('\n== Chữ hướng dẫn đặt item')
 	var max_width := 180.0
 	var lines := EdgeDrawerScript._wrap_placement_hint(
-			HINT_FONT, 'Footprint 3×3 bị công trình hoặc bãi đỗ chặn.', max_width, 14)
+			HINT_FONT, 'Footprint 2×2 bị công trình hoặc bãi đỗ chặn.', max_width, 14)
 	var all_fit := not lines.is_empty()
 	for line in lines:
 		all_fit = all_fit and HINT_FONT.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x <= max_width
@@ -180,6 +180,41 @@ func _test_ring() -> void:
 			'roundabout đã đặt bật luật đi vòng')
 	var ring: Dictionary = GraphManager.get_rings()[0]
 	var ring_nodes: Array = ring.nodes
+	_check(ring.size == 2 and ring_nodes.size() == 4, 'roundabout đặt theo vòng 2×2 gồm bốn nhánh')
+	var ring_edges: Array = ring.edges
+	var first_ring_edge := GraphManager.get_edge(ring_edges[0])
+	var first_leg: Vector2 = first_ring_edge.curve[1] - first_ring_edge.curve[0]
+	var last_leg: Vector2 = first_ring_edge.curve[-1] - first_ring_edge.curve[-2]
+	var has_rounded_corner := false
+	for i in range(2, first_ring_edge.curve.size() - 2):
+		var segment: Vector2 = first_ring_edge.curve[i] - first_ring_edge.curve[i - 1]
+		if not is_zero_approx(segment.x) and not is_zero_approx(segment.y):
+			has_rounded_corner = true
+			break
+	_check(first_ring_edge.is_roundabout and first_ring_edge.curve.size() > 5
+			and is_zero_approx(first_leg.y) and is_zero_approx(last_leg.x)
+			and has_rounded_corner
+			and first_ring_edge.length > first_ring_edge.curve[0].distance_to(first_ring_edge.curve[-1]),
+			'các góc roundabout được bo nhẹ trên khung vuông 2×2')
+	var north_cell := center + Vector2i(0, -1)
+	var north_id := GraphManager.road_at(north_cell)
+	var wet_level := GraphManager.cell_elevation(north_cell) + Config.SHALLOW_MAX * 2.0
+	FloodManager.set_cell_level(north_cell, wet_level)
+	FloodManager._update_edges()
+	var wet_edge_count := 0
+	var dry_edge_count := 0
+	for edge_id in ring_edges:
+		if GraphManager.get_edge(edge_id).state == Types.EdgeState.SHALLOW:
+			wet_edge_count += 1
+		else:
+			dry_edge_count += 1
+	_check(north_id != -1 and wet_edge_count == 2 and dry_edge_count == 2,
+			'ngập một ô chỉ đổi trạng thái hai cạnh kề, không ngập cả vòng')
+	FloodManager.fill_all(100.0)
+	FloodManager._update_edges()
+	_check(ring_edges.all(func(edge_id: int) -> bool:
+		return GraphManager.get_edge(edge_id).state != Types.EdgeState.DRY),
+			'đợt nước dâng tiếp theo có thể làm ngập toàn bộ các cạnh vòng')
 	var ring_vehicle := RescueManager.Vehicle.new()
 	ring_vehicle.type = Types.VehicleType.TRUCK
 	ring_vehicle.path = PathResult.new()
@@ -191,13 +226,41 @@ func _test_ring() -> void:
 	var ring_profile: Dictionary = ring_vehicle._road_turn_profile(
 			GraphManager.get_edge(ring_vehicle.path.edge_ids[0]), int(ring_nodes[2]),
 			GraphManager.get_edge(ring_vehicle.path.edge_ids[1]))
-	_check(not ring_profile.is_empty(), 'xe ôm cua mượt qua các nút trên roundabout')
+	_check(ring_profile.is_empty(), 'xe không thêm cua Bézier lên góc vuông của roundabout')
 	ring_vehicle.free()
 	var layer := JunctionLayerScript.new()
 	add_child(layer)
 	_check(layer._rings.size() == 1, 'lớp giao lộ vẽ roundabout đã đặt')
 	layer.free()
+	var active_ring_vehicle := RescueManager.Vehicle.new()
+	active_ring_vehicle.id = 778
+	active_ring_vehicle.type = Types.VehicleType.TRUCK
+	active_ring_vehicle.state_id = Types.VehicleState.EN_ROUTE
+	active_ring_vehicle.path = PathResult.new()
+	active_ring_vehicle.path.node_ids.append_array([
+			int(ring_nodes[1]), int(ring_nodes[2]), int(ring_nodes[3])])
+	active_ring_vehicle.path.edge_ids.append_array([
+			_edge_between(int(ring_nodes[1]), int(ring_nodes[2])),
+			_edge_between(int(ring_nodes[2]), int(ring_nodes[3]))])
+	RescueManager._vehicles[active_ring_vehicle.id] = active_ring_vehicle
+	var active_ring_edge: int = active_ring_vehicle.path.edge_ids[0]
 	_check(GraphManager.remove_roundabout(junction), 'xóa roundabout thành công')
+	var retiring_ring_edge := GraphManager.get_edge(active_ring_edge)
+	_check(retiring_ring_edge != null and retiring_ring_edge.pending_removal,
+			'đoạn roundabout đang có xe dùng được giữ mờ')
+	var retiring_layer := JunctionLayerScript.new()
+	add_child(retiring_layer)
+	_check(retiring_layer._rings.size() == 1 and retiring_layer._rings[0].retiring,
+			'đảo và mũi tên roundabout cũng còn mờ cho tới khi xe đi hết')
+	retiring_layer.free()
+	active_ring_vehicle.state_id = Types.VehicleState.IDLE
+	GraphManager._cleanup_retiring_roads()
+	_check(GraphManager.get_edge(active_ring_edge) == null,
+			'đoạn roundabout mờ được dọn khi xe đã hết chuyến')
+	_check(GraphManager.get_retiring_rings().is_empty(),
+			'hình roundabout mờ được dọn sau khi xe đi hết')
+	RescueManager._vehicles.erase(active_ring_vehicle.id)
+	active_ring_vehicle.free()
 	_check(GameManager.get_inventory(Types.Reward.ROUNDABOUT) == 1, 'xóa roundabout hoàn lại đúng một token')
 	_check(GraphManager.ring_of(west) == -1 and RescueManager.junction_kind(junction) == RescueManager.JUNCTION_YIELD,
 			'sau khi xóa, junction trở lại luật thường')
@@ -209,6 +272,12 @@ func _test_ring() -> void:
 	var empty_center := Vector2i(20, 12)
 	_check(GraphManager.can_place_roundabout_at(empty_center), 'bùng binh đặt được trên vùng trống chưa có nút giao')
 	_check(GraphManager.place_roundabout_at(empty_center), 'đặt bùng binh trên ô trống thành công')
+	var footprint := GraphManager.get_roundabout_cells(empty_center)
+	_check(footprint.size() == 4 and footprint.all(func(cell: Vector2i) -> bool:
+		return GraphManager.roundabout_at_cell(cell) != -1)
+		and GraphManager.roundabout_at_cell(empty_center) != -1
+		and GraphManager.roundabout_at_cell(empty_center + Vector2i(1, 1)) == -1,
+			'vòng 2×2 dùng bốn ô cạnh, không chiếm ô chéo ngoài vòng')
 	var center_id := GraphManager.road_at(empty_center)
 	var west_port := GraphManager.road_at(empty_center + Vector2i(-1, 0))
 	var east_port := GraphManager.road_at(empty_center + Vector2i(1, 0))

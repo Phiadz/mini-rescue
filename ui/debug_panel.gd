@@ -124,31 +124,31 @@ func _add_action_row(parent: VBoxContainer, title: String, initial: int, handler
 func _on_add_houses(amount: SpinBox) -> void:
 	var requested := int(amount.value)
 	var added: int = RescueManager.debug_spawn_houses(requested)
-	_set_status("Đã thêm %d/%d nhà." % [added, requested])
+	_set_status(SettingsManager.text("Đã thêm %d/%d nhà.") % [added, requested])
 
 
 func _on_add_sos(amount: SpinBox) -> void:
 	var requested := int(amount.value)
 	var added: int = RescueManager.debug_spawn_sos(requested)
-	_set_status("Đã gọi %d/%d SOS có tuyến cứu hộ." % [added, requested])
+	_set_status(SettingsManager.text("Đã gọi %d/%d SOS có tuyến cứu hộ.") % [added, requested])
 
 
 func _on_add_congestion(amount: SpinBox) -> void:
 	var requested := int(amount.value)
 	var added: int = RescueManager.debug_spawn_congestion(requested)
-	_set_status("Đã tạo %d/%d SOS cùng điểm xa nhất để thử ùn tắc." % [added, requested])
+	_set_status(SettingsManager.text("Đã tạo %d/%d SOS cùng điểm xa nhất để thử ùn tắc.") % [added, requested])
 
 
 func _on_add_trucks(amount: SpinBox) -> void:
 	var requested := int(amount.value)
 	var added: int = RescueManager.debug_add_vehicles(Types.VehicleType.TRUCK, requested)
-	_set_status("Đã thêm %d/%d xe tải." % [added, requested])
+	_set_status(SettingsManager.text("Đã thêm %d/%d xe tải.") % [added, requested])
 
 
 func _on_add_boats(amount: SpinBox) -> void:
 	var requested := int(amount.value)
 	var added: int = RescueManager.debug_add_vehicles(Types.VehicleType.BOAT, requested)
-	_set_status("Đã thêm %d/%d ca-nô." % [added, requested])
+	_set_status(SettingsManager.text("Đã thêm %d/%d ca-nô.") % [added, requested])
 
 
 func _set_status(message: String) -> void:
@@ -176,7 +176,7 @@ func _refresh_stats() -> void:
 	var wave := GameManager.get_current_wave() + 1
 	var active_sos: int = RescueManager.get_pending_requests().size()
 	var traffic: Dictionary = RescueManager.debug_traffic_stats()
-	_stats.text = "Wave %d | Nước %.0f | Nhà %d | SOS chờ %d\nXe chạy %d | Ùn %d" % [
+	_stats.text = SettingsManager.text("Đợt %d | Nước %.0f | Nhà %d | SOS chờ %d\nXe chạy %d | Ùn %d") % [
 		wave, FloodManager.get_water_level(), houses, active_sos,
 		int(traffic.moving), int(traffic.jammed)]
 

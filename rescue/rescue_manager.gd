@@ -44,12 +44,11 @@ const WATER_VESSEL_CONGESTION_COST := 35.0 # phạt nặng trên luồng nước
 # Nút giao tự động (góp ý của Lộc): ngã ba đường thành vòng xoay, ngã tư đường trở lên có đèn giao thông.
 const JUNCTION_NONE := 0             # không phải nút giao
 const JUNCTION_YIELD := 1            # nhường theo khoảng cách: điểm có từ 3 cạnh, chữ T trước cổng nhà
-const JUNCTION_RING := 2             # ô thuộc vòng xoay người chơi vẽ (2×2, 3×3): xe từ ngoài vào nhường xe trên vòng
+const JUNCTION_RING := 2             # ô thuộc vòng xoay 2×2: xe từ ngoài vào nhường xe trên vòng
 const JUNCTION_LIGHT := 3            # ngã tư đường trở lên: đèn chia lượt theo trục ngang, dọc
 const LIGHT_PHASE := 3.0             # giây mỗi pha đèn xanh của một trục
 const ROUNDABOUT_SLOW := 0.8         # hệ số dưới mức này mới tính là kẹt (bật đèn phanh)
 const RING_YIELD := 30.0             # xe trên vòng cách chỗ nhập dưới mức này (px) thì xe ngoài vào phải nhường
-const UNIT_EXTRA_SECONDS: float = 0.5  # bằng Config.DELIVERY_TIME; SOS cần nhiều phần: mỗi phần thêm cộng một lần dỡ hàng (xe xếp hàng dỡ lần lượt)
 const GRID_CELL := 40.0              # ô lưới để tìm xe ở gần khi tính kẹt xe (bằng một ô đường)
 
 # Nguồn đồ thị. null = dùng GraphManager thật. Scene thử gán đồ thị giả vào đây.
@@ -125,8 +124,7 @@ class SosFactory extends RefCounted:
 		else:
 			req.time_total = w.deadline_medical
 		req.units = int(w.get("sos_units", 1))
-		req.time_total += UNIT_EXTRA_SECONDS * (req.units - 1)  # nhiều xe phải xếp hàng dỡ hàng
-		req.time_left = req.time_total  # gán sau khi cộng thêm, để vòng đếm giờ bắt đầu đầy và hạn thật có phần cộng thêm
+		req.time_left = req.time_total
 		return req
 
 # ===== VEHICLE =====
@@ -440,7 +438,7 @@ class Vehicle extends Node2D:
 				return false
 			var last_point := true
 			var ahead := position.distance_to(target)
-			if edge.is_highway:
+			if edge.is_highway or edge.is_roundabout:
 				var forward := edge.node_a == current_node
 				if _curve_edge != edge.id:
 					_curve_edge = edge.id
@@ -496,8 +494,10 @@ class Vehicle extends Node2D:
 		return path_index >= path.edge_ids.size()
 
 	func _road_turn_profile(edge: Edge, junction_id: int, next_edge: Edge, route_index := -1) -> Dictionary:
-		if type == Types.VehicleType.BOAT or edge.is_highway or edge.is_ferry or edge.boat_only \
-				or next_edge == null or next_edge.is_highway or next_edge.is_ferry or next_edge.boat_only:
+		if type == Types.VehicleType.BOAT or edge.is_highway or edge.is_roundabout \
+				or edge.is_ferry or edge.boat_only \
+				or next_edge == null or next_edge.is_highway or next_edge.is_roundabout \
+				or next_edge.is_ferry or next_edge.boat_only:
 			return {}
 		var index := path_index if route_index < 0 else route_index
 		if index + 2 >= path.node_ids.size():
@@ -1029,11 +1029,17 @@ class FerryVessel extends RefCounted:
 	var carried_vehicles: Array = []
 	var queue_a: Array = []
 	var queue_b: Array = []
+	var pending_route_dict: Dictionary = {}
 
 	var progress_dist: float = 0.0
-	var speed: float = 70.0
+	var speed: float = 110.0
+	var current_speed: float = 0.0
 	var dwell_timer: float = 0.0
 	const DWELL_MAX := 3.0
+	const QUEUE_FRONT_OFFSET := 10.0
+	const QUEUE_SPACING := 22.0
+	const ACCELERATION := 90.0
+	const BRAKING := 130.0
 
 	func _init(r: Dictionary) -> void:
 		update_route(r)
@@ -1041,6 +1047,7 @@ class FerryVessel extends RefCounted:
 		heading = dir_a
 
 	func update_route(r: Dictionary) -> void:
+		var previous_position := position
 		route_dict = r
 		route_id = r.get("edge_id", -1)
 		node_a = r.get("node_a", -1)
@@ -1048,25 +1055,46 @@ class FerryVessel extends RefCounted:
 		pos_a = r.get("pos_a", Vector2.ZERO)
 		pos_b = r.get("pos_b", Vector2.ZERO)
 		var route_nodes: Array = r.get("route_nodes", [])
-		var n1 = GraphManager.get_map_node(route_nodes[1]) if route_nodes.size() >= 3 else null
-		var n_penult = GraphManager.get_map_node(route_nodes[-2]) if route_nodes.size() >= 3 else null
-		dir_a = GraphManager.get_shore_river_direction(r.cell_a, n1.pos if n1 != null else Vector2.INF)
+		var first_water = GraphManager.get_map_node(route_nodes[1]) if route_nodes.size() >= 3 else null
+		var last_water = GraphManager.get_map_node(route_nodes[-2]) if route_nodes.size() >= 3 else null
+		var next_water = GraphManager.get_map_node(route_nodes[2]) if route_nodes.size() >= 4 else last_water
+		var previous_water = GraphManager.get_map_node(route_nodes[-3]) if route_nodes.size() >= 4 else first_water
+		dock_wait_pos_a = first_water.pos if first_water != null else pos_a
+		dock_wait_pos_b = last_water.pos if last_water != null else pos_b
+		if first_water != null and next_water != null and first_water != next_water:
+			dock_wait_pos_a = first_water.pos.move_toward(next_water.pos,
+					minf(18.0, first_water.pos.distance_to(next_water.pos) * 0.5))
+		if last_water != null and previous_water != null and last_water != previous_water:
+			dock_wait_pos_b = last_water.pos.move_toward(previous_water.pos,
+					minf(18.0, last_water.pos.distance_to(previous_water.pos) * 0.5))
+		dir_a = dock_wait_pos_a.direction_to(next_water.pos) if next_water != null else Vector2.ZERO
 		if dir_a == Vector2.ZERO:
 			dir_a = pos_a.direction_to(pos_b)
-		dir_b = GraphManager.get_shore_river_direction(r.cell_b, n_penult.pos if n_penult != null else Vector2.INF)
+		dir_b = dock_wait_pos_b.direction_to(previous_water.pos) if previous_water != null else Vector2.ZERO
 		if dir_b == Vector2.ZERO:
 			dir_b = pos_b.direction_to(pos_a)
-		dock_wait_pos_a = pos_a + dir_a * 17.0
-		dock_wait_pos_b = pos_b + dir_b * 17.0
 		_build_path()
+		if state == VesselState.DOCKED_A:
+			position = dock_wait_pos_a
+			heading = dir_a
+			progress_dist = 0.0
+		elif state == VesselState.DOCKED_B:
+			position = dock_wait_pos_b
+			heading = dir_b
+			progress_dist = total_path_len
+		elif path_points.size() >= 2:
+			progress_dist = _nearest_path_distance(previous_position)
+			var sample := get_point_at_dist(progress_dist)
+			position = sample.pos
+			heading = sample.dir if state == VesselState.SAILING_TO_B else -sample.dir
 
 	func _build_path() -> void:
 		path_points.clear()
 		total_path_len = 0.0
 		path_points.append(dock_wait_pos_a)
 		var route_nodes: Array = route_dict.get("route_nodes", [])
-		if route_nodes.size() > 2:
-			for i in range(1, route_nodes.size() - 1):
+		if route_nodes.size() > 4:
+			for i in range(2, route_nodes.size() - 2):
 				var wid: int = route_nodes[i]
 				var wn = GraphManager.get_map_node(wid)
 				if wn != null:
@@ -1075,8 +1103,35 @@ class FerryVessel extends RefCounted:
 		for i in range(path_points.size() - 1):
 			total_path_len += path_points[i].distance_to(path_points[i + 1])
 
+	func _nearest_path_distance(at: Vector2) -> float:
+		var nearest_dist := INF
+		var nearest_path_dist := 0.0
+		var accumulated := 0.0
+		for i in range(path_points.size() - 1):
+			var start := path_points[i]
+			var segment := path_points[i + 1] - start
+			var segment_length := segment.length()
+			var t := clampf((at - start).dot(segment) / maxf(0.001, segment.length_squared()), 0.0, 1.0)
+			var point := start + segment * t
+			var dist := at.distance_squared_to(point)
+			if dist < nearest_dist:
+				nearest_dist = dist
+				nearest_path_dist = accumulated + segment_length * t
+			accumulated += segment_length
+		return nearest_path_dist
+
+	func _apply_pending_route() -> void:
+		if pending_route_dict.is_empty():
+			return
+		var pending := pending_route_dict
+		pending_route_dict = {}
+		update_route(pending)
+
 	func is_sailing() -> bool:
 		return state == VesselState.SAILING_TO_B or state == VesselState.SAILING_TO_A
+
+	func is_traversing() -> bool:
+		return is_sailing() and (route_dict.get("open", true) or _water_route_open())
 
 	func _current_load() -> int:
 		var total := 0
@@ -1084,6 +1139,122 @@ class FerryVessel extends RefCounted:
 			if is_instance_valid(v):
 				total += v.ferry_weight()
 		return total
+
+	func _should_depart_from_dock(dock: int, other_dock: int, local_queue: Array, remote_queue: Array, delta: float) -> bool:
+		var load := _current_load()
+		if load >= capacity:
+			return true
+
+		if RescueManager.has_approaching_vehicle_to_dock(dock, capacity - load, 3.0, route_id):
+			dwell_timer += delta
+			if dwell_timer < DWELL_MAX:
+				return false
+			return load > 0 or not remote_queue.is_empty() \
+					or RescueManager.has_approaching_vehicle_to_dock(other_dock, capacity, 3.0, route_id)
+
+		dwell_timer = 0.0
+		return load > 0 or not local_queue.is_empty() or not remote_queue.is_empty() \
+				or RescueManager.has_approaching_vehicle_to_dock(other_dock, capacity, 3.0, route_id)
+
+	func _depart_from_dock(dock: int, allow_closed_route := false) -> void:
+		var refreshed: Dictionary = GraphManager.refresh_ferry_route(route_id)
+		if not refreshed.is_empty():
+			update_route(refreshed)
+		if not route_dict.get("open", true) and (not allow_closed_route
+				or not _water_route_open() or not _has_passengers_for_other_dock(dock)):
+			return
+		if dock == node_a:
+			state = VesselState.SAILING_TO_B
+			progress_dist = 0.0
+		else:
+			state = VesselState.SAILING_TO_A
+			progress_dist = total_path_len
+		current_speed = 0.0
+		dwell_timer = 0.0
+
+	func _water_route_open() -> bool:
+		return GraphManager.has_method("_ferry_water_open") and GraphManager._ferry_water_open(route_dict)
+
+	func _docked_node() -> int:
+		if state == VesselState.DOCKED_A:
+			return node_a
+		if state == VesselState.DOCKED_B:
+			return node_b
+		return -1
+
+	func _passenger_target_dock(vehicle: Vehicle) -> int:
+		if vehicle.path == null or vehicle.path_index >= vehicle.path.edge_ids.size() \
+				or vehicle.path_index + 1 >= vehicle.path.node_ids.size():
+			return -1
+		var edge: Edge = GraphManager.get_edge(vehicle.path.edge_ids[vehicle.path_index])
+		if edge == null or edge.ferry_route_id != route_id:
+			return -1
+		return vehicle.path.node_ids[vehicle.path_index + 1]
+
+	func _has_passengers_for_other_dock(dock: int) -> bool:
+		for vehicle in carried_vehicles:
+			if is_instance_valid(vehicle) and _passenger_target_dock(vehicle) != -1 \
+					and _passenger_target_dock(vehicle) != dock:
+				return true
+		return false
+
+	func _dock_is_flooded(dock: int) -> bool:
+		var dock_node = GraphManager.get_map_node(dock)
+		return dock_node != null \
+				and FloodManager.depth_at(GraphManager.cell_of(dock_node.pos)) >= Config.SHALLOW_MAX
+
+	func _unboard_at_closed_dock(dock: int) -> void:
+		if dock == node_a:
+			_unboard_passengers(dock, pos_a)
+		elif dock == node_b:
+			_unboard_passengers(dock, pos_b)
+
+	func _unboard_small_vehicle_to_access_road(vehicle: Vehicle, dock: int) -> bool:
+		if vehicle.path == null or vehicle.path_index + 2 >= vehicle.path.node_ids.size() \
+				or vehicle.path_index + 1 >= vehicle.path.edge_ids.size():
+			return false
+		var access_edge: Edge = GraphManager.get_edge(vehicle.path.edge_ids[vehicle.path_index + 1])
+		var road_id: int = vehicle.path.node_ids[vehicle.path_index + 2]
+		var expected_road: int = route_dict.get("access_road_a", -1) \
+				if dock == node_a else route_dict.get("access_road_b", -1)
+		var road_node: MapNode = GraphManager.get_map_node(road_id)
+		if access_edge == null or not access_edge.is_ferry_access or road_id != expected_road \
+				or road_node == null or road_node.kind != Types.NodeKind.ROAD \
+				or FloodManager.depth_at(GraphManager.cell_of(road_node.pos)) >= Config.SHALLOW_MAX:
+			return false
+		vehicle.is_boarded_on_ferry = false
+		vehicle.waiting_at_ferry = false
+		vehicle.current_node = road_id
+		vehicle.position = road_node.pos
+		vehicle.path_index += 2
+		vehicle.visible = true
+		vehicle.queue_redraw()
+		return true
+
+	func _advance_sailing(delta: float) -> void:
+		var to_b := state == VesselState.SAILING_TO_B
+		var remaining_distance := total_path_len - progress_dist if to_b else progress_dist
+		var braking_limit := sqrt(2.0 * BRAKING * maxf(0.0, remaining_distance))
+		var target_speed := minf(speed, braking_limit)
+		var rate := ACCELERATION if target_speed > current_speed else BRAKING
+		var next_speed := move_toward(current_speed, target_speed, rate * delta)
+		var travel := (current_speed + next_speed) * 0.5 * delta
+		current_speed = next_speed
+		if to_b:
+			progress_dist = minf(total_path_len, progress_dist + travel)
+		else:
+			progress_dist = maxf(0.0, progress_dist - travel)
+		var sample := get_point_at_dist(progress_dist)
+		position = sample.pos
+		heading = sample.dir if to_b else -sample.dir
+		_sync_carried_positions()
+		if (to_b and progress_dist >= total_path_len) or (not to_b and progress_dist <= 0.0):
+			state = VesselState.DOCKED_B if to_b else VesselState.DOCKED_A
+			progress_dist = total_path_len if to_b else 0.0
+			dwell_timer = 0.0
+			current_speed = 0.0
+			position = dock_wait_pos_b if to_b else dock_wait_pos_a
+			heading = dir_b if to_b else dir_a
 
 	func get_point_at_dist(d: float) -> Dictionary:
 		if path_points.size() < 2:
@@ -1103,6 +1274,26 @@ class FerryVessel extends RefCounted:
 		return {"pos": path_points[-1], "dir": heading}
 
 	func tick(delta: float) -> void:
+		if not is_sailing():
+			_apply_pending_route()
+		if not route_dict.get("open", true):
+			if is_sailing():
+				if _water_route_open():
+					_advance_sailing(delta)
+			else:
+				var dock := _docked_node()
+				if dock != -1:
+					if _has_passengers_for_other_dock(dock) and _water_route_open():
+						_depart_from_dock(dock, true)
+					else:
+						_unboard_at_closed_dock(dock)
+			if not is_sailing():
+				var arrived_dock := _docked_node()
+				if arrived_dock != -1:
+					_unboard_at_closed_dock(arrived_dock)
+			_sync_carried_positions()
+			_sync_waiting_queue_positions()
+			return
 		_clean_queues()
 		match state:
 			VesselState.DOCKED_A:
@@ -1112,35 +1303,11 @@ class FerryVessel extends RefCounted:
 					_unboard_passengers(node_a, pos_a)
 				_board_passengers(queue_a, node_a)
 				_sync_carried_positions()
-				if not carried_vehicles.is_empty():
-					if _current_load() >= capacity:
-						state = VesselState.SAILING_TO_B
-						progress_dist = 0.0
-						dwell_timer = 0.0
-					else:
-						if RescueManager.has_approaching_vehicle_to_dock(node_a, capacity - _current_load(), 3.0, route_id):
-							dwell_timer += delta
-							if dwell_timer >= DWELL_MAX:
-								state = VesselState.SAILING_TO_B
-								progress_dist = 0.0
-								dwell_timer = 0.0
-						else:
-							state = VesselState.SAILING_TO_B
-							progress_dist = 0.0
-							dwell_timer = 0.0
+				if _should_depart_from_dock(node_a, node_b, queue_a, queue_b, delta):
+					_depart_from_dock(node_a)
 
 			VesselState.SAILING_TO_B:
-				progress_dist += speed * delta
-				var sample := get_point_at_dist(progress_dist)
-				position = sample.pos
-				heading = sample.dir
-				_sync_carried_positions()
-				if progress_dist >= total_path_len:
-					state = VesselState.DOCKED_B
-					progress_dist = 0.0
-					dwell_timer = 0.0
-					position = dock_wait_pos_b
-					heading = dir_b
+				_advance_sailing(delta)
 
 			VesselState.DOCKED_B:
 				position = dock_wait_pos_b
@@ -1149,35 +1316,12 @@ class FerryVessel extends RefCounted:
 					_unboard_passengers(node_b, pos_b)
 				_board_passengers(queue_b, node_b)
 				_sync_carried_positions()
-				if not carried_vehicles.is_empty():
-					if _current_load() >= capacity:
-						state = VesselState.SAILING_TO_A
-						progress_dist = total_path_len
-						dwell_timer = 0.0
-					else:
-						if RescueManager.has_approaching_vehicle_to_dock(node_b, capacity - _current_load(), 3.0, route_id):
-							dwell_timer += delta
-							if dwell_timer >= DWELL_MAX:
-								state = VesselState.SAILING_TO_A
-								progress_dist = total_path_len
-								dwell_timer = 0.0
-						else:
-							state = VesselState.SAILING_TO_A
-							progress_dist = total_path_len
-							dwell_timer = 0.0
+				if _should_depart_from_dock(node_b, node_a, queue_b, queue_a, delta):
+					_depart_from_dock(node_b)
 
 			VesselState.SAILING_TO_A:
-				progress_dist -= speed * delta
-				var sample := get_point_at_dist(progress_dist)
-				position = sample.pos
-				heading = -sample.dir
-				_sync_carried_positions()
-				if progress_dist <= 0.0:
-					state = VesselState.DOCKED_A
-					progress_dist = 0.0
-					dwell_timer = 0.0
-					position = dock_wait_pos_a
-					heading = dir_a
+				_advance_sailing(delta)
+		_sync_waiting_queue_positions()
 
 	func can_queue(v: Variant, dock: int) -> bool:
 		if not is_instance_valid(v) or not v.waiting_at_ferry or v.current_node != dock:
@@ -1192,6 +1336,60 @@ class FerryVessel extends RefCounted:
 	func _clean_queues() -> void:
 		queue_a = queue_a.filter(func(v): return can_queue(v, node_a))
 		queue_b = queue_b.filter(func(v): return can_queue(v, node_b))
+
+	func _sync_waiting_queue_positions() -> void:
+		_position_waiting_queue(queue_a, node_a, route_dict.get("access_road_a", -1))
+		_position_waiting_queue(queue_b, node_b, route_dict.get("access_road_b", -1))
+
+	func _position_waiting_queue(queue: Array, dock_id: int, access_road_id: int) -> void:
+		var dock = GraphManager.get_map_node(dock_id)
+		var access_road = GraphManager.get_map_node(access_road_id)
+		if dock == null or access_road == null:
+			return
+		var queue_path: Array[Vector2] = [dock.pos, access_road.pos]
+		if not queue.is_empty():
+			var leader: Vehicle = queue[0]
+			if leader.path != null and leader.path_index > 0 \
+					and leader.path_index < leader.path.node_ids.size() \
+					and leader.path.node_ids[leader.path_index - 1] == access_road_id:
+				queue_path = [dock.pos, access_road.pos]
+				for path_index in range(leader.path_index - 2, -1, -1):
+					var road_node = GraphManager.get_map_node(leader.path.node_ids[path_index])
+					if road_node != null and not queue_path[-1].is_equal_approx(road_node.pos):
+						queue_path.append(road_node.pos)
+		if queue_path.size() < 2:
+			return
+		for i in queue.size():
+			var vehicle: Vehicle = queue[i]
+			if not is_instance_valid(vehicle):
+				continue
+			var sample := _queue_path_sample(queue_path, QUEUE_FRONT_OFFSET + QUEUE_SPACING * i)
+			var target_pos: Vector2 = sample.pos
+			var target_heading: Vector2 = sample.heading
+			if not vehicle.position.is_equal_approx(target_pos) or not vehicle.heading.is_equal_approx(target_heading):
+				vehicle.position = target_pos
+				vehicle.heading = target_heading
+				vehicle.queue_redraw()
+
+	func _queue_path_sample(points: Array[Vector2], distance: float) -> Dictionary:
+		var remaining := distance
+		var last_direction := Vector2.RIGHT
+		for i in range(points.size() - 1):
+			var segment: Vector2 = points[i + 1] - points[i]
+			var segment_length := segment.length()
+			if segment_length <= 0.0:
+				continue
+			last_direction = segment / segment_length
+			if remaining <= segment_length:
+				return {
+					"pos": points[i] + last_direction * remaining,
+					"heading": -last_direction
+				}
+			remaining -= segment_length
+		return {
+			"pos": points[-1] + last_direction * remaining,
+			"heading": -last_direction
+		}
 
 	func _board_passengers(q: Array, dock: int) -> void:
 		while not q.is_empty():
@@ -1209,24 +1407,39 @@ class FerryVessel extends RefCounted:
 				break
 
 	func _unboard_passengers(dest_node: int, dest_pos: Vector2) -> void:
+		var remaining: Array = []
+		var small_vehicles_only := _dock_is_flooded(dest_node)
 		for v in carried_vehicles:
-			if is_instance_valid(v):
-				v.is_boarded_on_ferry = false
-				v.waiting_at_ferry = false
-				v.current_node = dest_node
-				v.position = dest_pos
-				var matching_leg := false
-				if v.path != null and v.path_index < v.path.edge_ids.size() and v.path_index + 1 < v.path.node_ids.size():
-					var edge := GraphManager.get_edge(v.path.edge_ids[v.path_index])
-					matching_leg = edge != null and edge.ferry_route_id == route_id and v.path.node_ids[v.path_index + 1] == dest_node
-				if matching_leg:
-					v.path_index += 1
-				else:
-					v.path = null
-					v.path_index = 0
-				v.visible = true
-				v.queue_redraw()
-		carried_vehicles.clear()
+			if not is_instance_valid(v):
+				continue
+			var target_dock := _passenger_target_dock(v)
+			if target_dock != -1 and target_dock != dest_node:
+				remaining.append(v)
+				continue
+			if small_vehicles_only:
+				if v.type != Types.VehicleType.MOTORBIKE and v.type != Types.VehicleType.CAR:
+					remaining.append(v)
+					continue
+				if _unboard_small_vehicle_to_access_road(v, dest_node):
+					continue
+				remaining.append(v)
+				continue
+			v.is_boarded_on_ferry = false
+			v.waiting_at_ferry = false
+			v.current_node = dest_node
+			v.position = dest_pos
+			var matching_leg := false
+			if v.path != null and v.path_index < v.path.edge_ids.size() and v.path_index + 1 < v.path.node_ids.size():
+				var edge: Edge = GraphManager.get_edge(v.path.edge_ids[v.path_index])
+				matching_leg = edge != null and edge.ferry_route_id == route_id and v.path.node_ids[v.path_index + 1] == dest_node
+			if matching_leg:
+				v.path_index += 1
+			else:
+				v.path = null
+				v.path_index = 0
+			v.visible = true
+			v.queue_redraw()
+		carried_vehicles = remaining
 
 	func _sync_carried_positions() -> void:
 		var count := carried_vehicles.size()
@@ -1361,6 +1574,18 @@ func remap_roundabout_vehicles(replaced: Array, anchors: Array) -> void:
 	for vehicle: Vehicle in _vehicles.values():
 		if not is_instance_valid(vehicle) or vehicle.type == Types.VehicleType.BOAT or not replaced.has(vehicle.current_node):
 			continue
+		var using_retiring_edge := false
+		if vehicle.path != null:
+			for edge_index in range(vehicle.path_index, vehicle.path.edge_ids.size()):
+				var edge := GraphManager.get_edge(vehicle.path.edge_ids[edge_index])
+				if edge != null and edge.pending_removal:
+					using_retiring_edge = true
+					break
+			if not using_retiring_edge and vehicle._turning and vehicle.path_index > 0:
+				var previous_edge := GraphManager.get_edge(vehicle.path.edge_ids[vehicle.path_index - 1])
+				using_retiring_edge = previous_edge != null and previous_edge.pending_removal
+		if using_retiring_edge:
+			continue
 		var best := INF
 		var replacement: MapNode = null
 		for id in anchors:
@@ -1387,6 +1612,27 @@ func _on_edge_removed(edge_id: int) -> void:
 			v.on_edge_removed(edge_id)
 	_on_graph_changed()
 
+func is_edge_in_active_vehicle_path(edge_id: int) -> bool:
+	return not active_trip_vehicle_ids_for_edge(edge_id).is_empty()
+
+
+func active_trip_vehicle_ids_for_edge(edge_id: int) -> Array[int]:
+	var vehicle_ids: Array[int] = []
+	for vehicle in _vehicles.values():
+		if not is_instance_valid(vehicle) or vehicle.state_id not in [
+				Types.VehicleState.EN_ROUTE, Types.VehicleState.DELIVERING, Types.VehicleState.RETURNING]:
+			continue
+		if vehicle.path != null and vehicle.path.edge_ids.has(edge_id):
+			vehicle_ids.append(vehicle.id)
+	return vehicle_ids
+
+
+func is_vehicle_trip_active(vehicle_id: int) -> bool:
+	var vehicle: Vehicle = _vehicles.get(vehicle_id)
+	return is_instance_valid(vehicle) and vehicle.state_id in [
+			Types.VehicleState.EN_ROUTE, Types.VehicleState.DELIVERING, Types.VehicleState.RETURNING]
+
+
 func _on_edge_state_changed(_edge_id: int, _state: int) -> void:
 	_on_graph_changed()
 
@@ -1412,7 +1658,9 @@ func find_path(from_id: int, to_id: int, vehicle_type: int, exclude: Vehicle = n
 		return path_provider.call(from_id, to_id, vehicle_type)
 	if graph != null:
 		return g().find_path(from_id, to_id, vehicle_type)  # đồ thị giả của scene thử
-	var p: PathResult = g().find_path(from_id, to_id, vehicle_type, congestion_penalty(exclude))
+	var retiring_edges: Dictionary = g().retiring_edges_for_vehicle(exclude.id) if exclude != null else {}
+	var p: PathResult = g().find_path(from_id, to_id, vehicle_type, congestion_penalty(exclude),
+			retiring_edges)
 	return g().smooth_boat_path(p) if vehicle_type == Types.VehicleType.BOAT else p  # ca-nô lao thẳng trên nước thoáng
 
 
@@ -1646,14 +1894,26 @@ func _sync_ferry_vessels() -> void:
 	var active_ids := {}
 	for r in routes:
 		var rid: int = r.get("route_id", -1)
-		if rid == -1 or not r.get("open", false):
+		if rid == -1:
 			continue
 		active_ids[rid] = true
 		if not _ferry_vessels.has(rid):
-			_ferry_vessels[rid] = FerryVessel.new(r)
-		elif _ferry_vessels[rid].route_dict.route_nodes != r.route_nodes:
-			_ferry_vessels[rid].destroy()
-			_ferry_vessels[rid] = FerryVessel.new(r)
+			if r.get("open", false):
+				_ferry_vessels[rid] = FerryVessel.new(r)
+			continue
+		var vessel: FerryVessel = _ferry_vessels[rid]
+		var endpoints_changed: bool = vessel.node_a != r.get("node_a", -1) or vessel.node_b != r.get("node_b", -1)
+		var path_changed: bool = vessel.route_dict.get("route_nodes", []) != r.get("route_nodes", [])
+		if endpoints_changed:
+			vessel.destroy()
+			_ferry_vessels.erase(rid)
+			if r.get("open", false):
+				_ferry_vessels[rid] = FerryVessel.new(r)
+		elif path_changed and vessel.is_sailing() and r.get("open", false) \
+				and g()._ferry_water_open(vessel.route_dict):
+			vessel.pending_route_dict = r.duplicate(true)
+		elif path_changed or vessel.route_dict.get("open", false) != r.get("open", false):
+			vessel.update_route(r)
 	var to_remove := []
 	for rid in _ferry_vessels.keys():
 		if not active_ids.has(rid):
@@ -1678,6 +1938,7 @@ func register_ferry_passenger(v: Vehicle, dock_node: int) -> void:
 	var queue: Array = ferry.queue_a if ferry.node_a == dock_node else ferry.queue_b
 	if not queue.has(v):
 		queue.append(v)
+		ferry._sync_waiting_queue_positions()
 
 
 func has_approaching_vehicle_to_dock(dock_node: int, max_weight: int, max_eta: float, route_id: int = -1) -> bool:
@@ -1994,7 +2255,7 @@ func under_highway(v: Vehicle) -> bool:
 	if a == null or b == null:
 		return false
 	var cover_radius: float = Road.HIGHWAY_BASE_WIDTH * 0.5 + v._vehicle_icon_size().length() * 0.5
-	for route_id in g().get_highway_ids():
+	for route_id in g().get_highway_ids(true):
 		var route: Dictionary = g().get_highway_route(route_id)
 		var points: PackedVector2Array = route.get("points", PackedVector2Array())
 		var ramp_start_length: float = route.get("ramp_start_length", Road.HIGHWAY_RAMP_LENGTH)

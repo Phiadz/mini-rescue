@@ -15,7 +15,7 @@ const CHAIN: Array[Vector2i] = [Vector2i(6, 3), Vector2i(7, 4), Vector2i(8, 4), 
 var _passed := 0
 var _failed := 0
 var _road_changed := 0
-var _warnings := 0
+var _warnings: Array[int] = []
 var _rescued := 0
 var _points: Array = []
 var _failed_sos := 0
@@ -23,7 +23,7 @@ var _failed_sos := 0
 
 func _ready() -> void:
 	EventBus.road_changed.connect(func() -> void: _road_changed += 1)
-	EventBus.flood_warning.connect(func(_e: int, _s: float) -> void: _warnings += 1)
+	EventBus.flood_warning.connect(func(e: int, _s: float) -> void: _warnings.append(e))
 	EventBus.sos_rescued.connect(func(_r: int, p: int) -> void:
 		_rescued += 1
 		_points.append(p))
@@ -40,12 +40,15 @@ func _run() -> void:
 	if OS.get_cmdline_user_args().has("highway_only"):
 		_test_highway_endpoints()
 		_test_highway_occlusion()
+		_test_highway_anchors()
 		print('\nKết quả: %d đạt, %d trượt' % [_passed, _failed])
 		get_tree().quit(1 if _failed > 0 else 0)
 		return
 	_test_cells()
 	_test_highway_endpoints()
 	_test_highway_occlusion()
+	_test_highway_anchors()
+	_test_highway_retirement()
 	_test_budget()
 	_test_segments()
 	_test_remove()
@@ -158,8 +161,15 @@ func _test_highway_endpoints() -> void:
 		_check((points[1] - points[0]).normalized().dot(Vector2.UP) > 0.95
 				and (points[-1] - points[-2]).normalized().dot(Vector2.DOWN) > 0.95,
 				'hai đầu highway tiếp tuyến trơn với đường đang nối')
+		var reverse_single_arm := GraphManager.get_highway_preview_points(end, start)
+		var single_arm_symmetric := points.size() == reverse_single_arm.size()
+		if single_arm_symmetric:
+			for i in points.size():
+				if points[i].distance_to(reverse_single_arm[reverse_single_arm.size() - i - 1]) > 0.1:
+					single_arm_symmetric = false
+					break
+		_check(single_arm_symmetric, "đảo chiều highway giữa hai đường cụt không làm đổi đường cong")
 	var short_deviation := _highway_deviation(points)
-
 	_fresh()
 	start = Vector2i(4, 11)
 	end = Vector2i(26, 11)
@@ -204,8 +214,58 @@ func _test_highway_endpoints() -> void:
 		_check(absf(start_tangent.dot(Vector2.RIGHT)) < 0.1
 				and absf(end_tangent.dot(Vector2.RIGHT)) < 0.1,
 				"ramp highway nhập từ bên hông, không chạy thẳng theo đường thông suốt")
+		if points.size() >= 4:
+			var start_join := start_tangent.dot((points[2] - points[1]).normalized())
+			var end_join := end_tangent.dot((points[-2] - points[-3]).normalized())
+			_check(start_join > 0.5 and end_join > 0.5,
+					"hai ramp tiếp tục cùng chiều, không lồi ra rồi bẻ ngược")
+		var reverse_points := GraphManager.get_highway_preview_points(end, start)
+		var direction_symmetric := points.size() == reverse_points.size()
+		if direction_symmetric:
+			for i in points.size():
+				if points[i].distance_to(reverse_points[reverse_points.size() - i - 1]) > 0.1:
+					direction_symmetric = false
+					break
+		_check(direction_symmetric, "đảo chiều đặt highway giữ nguyên đường cong")
 	else:
 		_check(false, 'ramp highway hợp lệ trên đường thông suốt')
+
+
+func _test_highway_anchors() -> void:
+	print('\n== Điểm neo highway')
+	_fresh()
+	var start := Vector2i(12, 10)
+	var end := Vector2i(22, 10)
+	var roads_before: int = GraphManager.get_edge_budget().used
+	_check(GraphManager.can_start_highway(start) and GraphManager.can_place_highway(start, end),
+			'hai đầu highway có thể đặt trên ô đất trống')
+	var highway_id: int = GraphManager._commit_highway(start, end)
+	var start_id := GraphManager.road_at(start)
+	_check(highway_id >= 0 and start_id >= 0 and GraphManager.road_at(end) >= 0,
+			'đặt highway tạo node neo trên các ô chưa có đường')
+	_check(GraphManager.get_edge_budget().used == roads_before,
+			'node neo highway không tiêu hao hạn mức đường thường')
+	var promoted_id := GraphManager.extend_road(-1, start)
+	var linked_road := GraphManager.extend_road(promoted_id, start + Vector2i(1, 0))
+	_check(promoted_id == start_id and linked_road >= 0
+			and GraphManager.get_highway_route(highway_id).node_a == start_id,
+			'vẽ đường vào ô neo sau đó giữ nguyên node đầu highway')
+
+	_fresh()
+	start = Vector2i(12, 10)
+	end = Vector2i(22, 10)
+	start_id = GraphManager.extend_road(-1, start)
+	GraphManager.extend_road(start_id, start + Vector2i(-1, 0))
+	GraphManager.extend_road(start_id, start + Vector2i(1, 0))
+	GraphManager.extend_road(start_id, start + Vector2i(0, -1))
+	var road_edges_before := GraphManager.get_edges_of(start_id)
+	highway_id = GraphManager._commit_highway(start, end)
+	_check(highway_id >= 0 and GraphManager.get_edges_of(start_id) == road_edges_before,
+			'đặt highway lên junction không thay các cạnh hay hình dạng graph đường')
+	_check(GraphManager.remove_road(start)
+			and GraphManager.get_highway_route(highway_id).node_a == start_id
+			and GraphManager.road_at(start) == start_id,
+			'xóa đường thường tại đầu highway vẫn giữ anchor và tuyến highway')
 
 
 func _test_highway_occlusion() -> void:
@@ -237,6 +297,9 @@ func _test_highway_occlusion() -> void:
 	_check(highway_id >= 0 and highway_points.size() >= 3, 'tạo được tuyến highway dùng để kiểm tra ca-nô')
 	if highway_points.size() >= 3:
 		var middle := highway_points.size() / 2
+		var occupied_cell := GraphManager.cell_of(highway_points[middle])
+		_check(GraphManager._highway_occupies_cell(occupied_cell),
+				'ô có hình học highway không được dùng để spawn nhà mới')
 		var boat_crossing := highway_points[middle]
 		var normal := highway_points[middle - 1].direction_to(highway_points[middle + 1]).orthogonal()
 		var water_a := MapNode.new()
@@ -431,14 +494,20 @@ func _test_flood() -> void:
 	for c in seg_cells:  # cả đoạn sâu 14: SHALLOW
 		FloodManager.set_cell_level(c, GraphManager.cell_elevation(c) + Config.SHALLOW_MAX - 1.0)
 	FloodManager._update_edges()
-	_warnings = 0
+	_warnings.clear()
 	for k in 3:  # mọi ô dâng 0,25 mỗi 0,25 giây: còn chưa tới 5 giây là trung bình tới 15
 		FloodManager._prev = FloodManager._level.duplicate()
 		for c in seg_cells:
 			FloodManager.set_cell_level(c, GraphManager.cell_elevation(c) + Config.SHALLOW_MAX - 1.0 + 0.25 * (k + 1))
 		FloodManager._last_dt = 0.25
 		FloodManager._update_edges()
-	_check(_warnings == 1, 'mỗi đoạn chỉ cảnh báo một lần (%d)' % _warnings)
+	var warning_edges := {}
+	for edge_id in _warnings:
+		warning_edges[edge_id] = true
+	_check(_warnings.size() == warning_edges.size(),
+			"mỗi cạnh chỉ nhận một cảnh báo cho cùng mức ngập (%d)" % _warnings.size())
+	_check(warning_edges.size() == GraphManager.get_edge_ids().size(),
+			"các cạnh sắp ngập được cảnh báo riêng (%d)" % warning_edges.size())
 
 	_fresh()
 	ids = _chain()
@@ -456,7 +525,8 @@ func _test_flood() -> void:
 	edges = GraphManager.get_edge_ids()
 	EventBus.flood_warning.emit(edges[2], 3.0)
 	var item: Dictionary = overlay.active.get(edges[2], {})
-	_check(item.get('links', []).size() == 5, 'cảnh báo nháy cả đoạn, không chỉ một cạnh')
+	_check(item.has('a') and item.has('b') and not item.has('links'),
+			"cảnh báo chỉ lưu hai đầu của cạnh sắp ngập, không lấy cả đoạn")
 	overlay.free()
 
 
@@ -480,23 +550,39 @@ func _test_vehicle_lane() -> void:
 
 
 func _test_erase_under_vehicle() -> void:
-	print('\n== Xóa ô dưới xe')
+	print('\n== Đường đã xóa mờ dần sau khi xe đi hết lộ trình')
 	_fresh()
 	_chain()
 	var truck := _truck()
-	var stock := RescueManager.get_stock(HUB, Types.SupplyType.FOOD)
+	_rescued = 0
 	var req := _sos(101)
-	await _wait(func() -> bool: return truck.state_id == Types.VehicleState.EN_ROUTE and truck.path_index >= 2)
+	await _wait(func() -> bool:
+		return truck.state_id == Types.VehicleState.EN_ROUTE and truck.path != null
+				and truck.path_index >= 2 and truck.path_index < truck.path.edge_ids.size())
 	var left: int = truck.path.node_ids[truck.path_index]
-	GraphManager.remove_road(GraphManager.cell_of(GraphManager.get_map_node(left).pos))
-	await _frames(3)
-	_check(truck.state_id == Types.VehicleState.STRANDED, 'ô dưới xe bị xóa thì xe kẹt tại chỗ')
-	_check(req.state == Types.SosState.PENDING, 'SOS trả về hàng chờ')
-	_check(RescueManager.get_stock(HUB, Types.SupplyType.FOOD) == stock, 'hàng được hoàn về kho')
-	GraphManager.extend_road(GraphManager.road_at(CHAIN[0]), CHAIN[1])
-	GraphManager.extend_road(GraphManager.road_at(CHAIN[1]), CHAIN[2])
-	await _frames(3)
-	_check(truck.state_id != Types.VehicleState.STRANDED, 'tô lại ô thì xe hết kẹt')
+	var edge_id: int = truck.path.edge_ids[truck.path_index]
+	var cell := GraphManager.cell_of(GraphManager.get_map_node(left).pos)
+	var used_before: int = GraphManager.get_edge_budget().used
+	_check(GraphManager.remove_road(cell), 'xóa được ô đang nằm trên lộ trình xe')
+	await _frames(2)
+	var retiring_edge := GraphManager.get_edge(edge_id)
+	_check(truck.state_id == Types.VehicleState.EN_ROUTE and retiring_edge != null
+			and retiring_edge.pending_removal, 'đường trên lộ trình được giữ lại ở trạng thái mờ')
+	_check(GraphManager.get_edge_budget().used == used_before - 1,
+			"xóa đường hoàn hạn mức ngay, dù phần đường mờ còn chờ xe")
+	_check(not GraphManager.find_path(HUB, MARKET, Types.VehicleType.TRUCK).found,
+			"xe mới không được chọn đoạn đường đang chờ xóa")
+	await _wait(func() -> bool: return _rescued > 0)
+	_check(req.state == Types.SosState.RESCUED, "xe tiếp tục đi và hoàn thành SOS")
+	await _wait(func() -> bool:
+		return truck.state_id == Types.VehicleState.RETURNING and truck.path != null
+				and truck.path.edge_ids.has(edge_id))
+	_check(GraphManager.get_edge(edge_id) != null
+			and GraphManager.get_edge(edge_id).pending_removal,
+			"xe được dùng lại đường mờ để quay về kho")
+	await _wait(func() -> bool: return truck.state_id == Types.VehicleState.IDLE)
+	await _wait(func() -> bool: return not GraphManager._retiring_roads.has(left))
+	_check(GraphManager.get_map_node(left) == null, "đoạn mờ biến mất khi không còn xe dùng")
 
 
 func _test_finish_segment() -> void:
@@ -605,13 +691,49 @@ func _test_multi_unit() -> void:
 	_check(req3.assigned == can_send and req3.state == Types.SosState.PENDING,
 			'cần nhiều phần hơn số xe, số hàng: giao hết những gì có (%d), SOS vẫn chờ thêm' % can_send)
 
-	# SOS sinh ra theo đợt: thời hạn cộng thêm cho mỗi phần, và đồng hồ bắt đầu đầy (time_left = time_total).
+	# SOS sinh ra theo đợt có thời hạn cố định; đồng hồ bắt đầu đầy.
 	var made = RescueManager.SosFactory.create(300, 0, [3])
 	var w: Dictionary = Config.WAVES[0]
-	var base: float = w.deadline_food if made.supply == Types.SupplyType.FOOD else w.deadline_medical
-	_check(made.units == int(w.sos_units) and is_equal_approx(made.time_total, base + RescueManager.UNIT_EXTRA_SECONDS * (made.units - 1)),
-			'SOS %d phần: thời hạn cộng thêm %.1f giây' % [made.units, made.time_total - base])
-	_check(is_equal_approx(made.time_left, made.time_total), 'SOS mới: đồng hồ đếm bắt đầu đầy, hạn thật có phần cộng thêm')
+	_check(made.units == int(w.sos_units) and is_equal_approx(made.time_total, Config.SOS_DEADLINE),
+			'SOS mới có hạn cố định %.0f giây' % Config.SOS_DEADLINE)
+	_check(is_equal_approx(made.time_left, Config.SOS_DEADLINE), 'SOS mới bắt đầu với đủ 50 giây')
+
+
+func _test_highway_retirement() -> void:
+	print('\n== Highway đã xóa còn mờ cho xe đang có chuyến')
+	_fresh()
+	var start := Vector2i(4, 11)
+	var end := Vector2i(24, 11)
+	var a := GraphManager.extend_road(-1, start)
+	var b := GraphManager.extend_road(-1, end)
+	GraphManager.extend_road(a, start + Vector2i(-1, 0))
+	GraphManager.extend_road(b, end + Vector2i(-1, 0))
+	var highway_id: int = GraphManager._commit_highway(start, end)
+	var truck := _truck()
+	var trip := PathResult.new()
+	trip.found = true
+	trip.node_ids.append_array([a, b])
+	trip.edge_ids.append(highway_id)
+	truck.state_id = Types.VehicleState.EN_ROUTE
+	truck.path = trip
+
+	_check(GraphManager.remove_highway(highway_id), 'xóa highway khi xe đang sử dụng')
+	var retiring_route := GraphManager.get_highway_route(highway_id)
+	_check(not retiring_route.is_empty() and retiring_route.retiring
+			and GraphManager.get_highway_ids().is_empty()
+			and GraphManager.get_highway_ids(true).has(highway_id),
+			'highway còn được hiển thị mờ nhưng bị loại khỏi mạng mới')
+	_check(not GraphManager.find_path(a, b, Types.VehicleType.TRUCK).found,
+			'xe mới không được chọn highway đã xóa')
+	var return_path := RescueManager.find_path(b, a, truck.type, truck)
+	_check(return_path.found and return_path.edge_ids.has(highway_id),
+			'xe đang chạy vẫn được tính lại đường qua highway để về')
+	_check(not GraphManager.remove_highway(highway_id), 'xóa lặp không hoàn thêm vật phẩm')
+
+	truck.state_id = Types.VehicleState.IDLE
+	GraphManager._cleanup_retiring_roads()
+	_check(GraphManager.get_highway_route(highway_id).is_empty(),
+			'highway được dọn sau khi chuyến xe kết thúc')
 
 
 func _fresh() -> void:

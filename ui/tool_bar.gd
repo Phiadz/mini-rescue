@@ -328,7 +328,7 @@ func _update_tooltip() -> void:
 		return
 	var def: Dictionary = SLOT_DEFS[hovered_slot]
 	var cnt := _count_for_slot(hovered_slot)
-	_tooltip_label.text = "%s (%d)" % [def.label, cnt]
+	_tooltip_label.text = "%s (%d)" % [SettingsManager.text(def.label), cnt]
 	_tooltip_label.visible = true
 
 

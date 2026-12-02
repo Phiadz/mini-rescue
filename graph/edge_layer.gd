@@ -35,9 +35,10 @@ const WATER_CORNER := 20.0  # bán kính bo góc mặt nước, giống radius t
 var _wet_sig := PackedByteArray()  # ô nào đang có nước (FloodManager.wet_mask), tra khi dựng lan can cầu
 var _near_cells := PackedInt32Array()  # ô nằm sát đường (3 × 3 quanh điểm của nét): chỉ các ô này đổi nước mới dựng lại lan can
 var _near_sig := PackedByteArray()     # nước ở các ô _near_cells lần dựng lan can trước
-var _strokes: Array = []   # nét đường: {points, state, cap_a, cap_b}
+var _strokes: Array = []   # nét đường: {points, state, cap_a, cap_b, retiring}
 var _road_pieces: Array = []
 var _dashes := {}          # trạng thái -> PackedVector2Array các cặp điểm đầu, cuối của từng gạch vạch kẻ
+var _retiring_dashes := {}
 var _rail_lines: Array = []  # PackedVector2Array: lan can hai bên các đoạn đường trên mặt nước
 var _dirty := true         # đường hoặc trạng thái đổi: dựng lại nét, vạch, lan can ở lần vẽ tới
 var _rails_dirty := true
@@ -104,18 +105,22 @@ func _ready() -> void:
 
 func _draw() -> void:
 	_ensure()
-	for id in GraphManager.get_road_ids():
-		if GraphManager.get_edges_of(id).is_empty():  # ô lẻ chưa nối với gì
+	for id in GraphManager.get_road_ids(true):
+		if GraphManager.get_edges_of(id, true).is_empty():  # ô lẻ chưa nối với gì
 			var p := GraphManager.get_map_node(id).pos
 			draw_circle(p, CASING_WIDTH / 2.0, DRY_CASING)
 			draw_circle(p, ROAD_WIDTH / 2.0, DRY_COLOR)
 	_draw_stubs()
 	for s in _strokes:
 		if not (bridges and s.state == Types.EdgeState.DEEP):
-			_stroke(self, s, _fill(s.state), ROAD_WIDTH)
+			var fill := _fill(s.state)
+			if s.retiring:
+				fill.a *= 0.38
+			_stroke(self, s, fill, ROAD_WIDTH)
 	for st in [Types.EdgeState.DRY, Types.EdgeState.SHALLOW, Types.EdgeState.DEEP]:
 		if not (bridges and st == Types.EdgeState.DEEP):
 			_draw_dashes(self, st)
+			_draw_dashes(self, st, true)
 
 
 # Lớp con sau lưng: viền của các nét (đường chìm của bản đồ kiểu lưới không có viền).
@@ -123,7 +128,10 @@ func _draw_casing() -> void:
 	_ensure()
 	for s in _strokes:
 		if not (bridges and s.state == Types.EdgeState.DEEP):
-			_stroke(_casing_ci, s, _casing(s.state), CASING_WIDTH)
+			var casing := _casing(s.state)
+			if s.retiring:
+				casing.a *= 0.38
+			_stroke(_casing_ci, s, casing, CASING_WIDTH)
 
 
 # Lớp con sau lưng, trên viền: lan can cầu (mặt đường của nhánh khác ở ngã ba, ngã tư che đi).
@@ -143,40 +151,53 @@ func _draw_sunk() -> void:
 	_ensure()
 	for s in _strokes:
 		if s.state == Types.EdgeState.DEEP:
-			_stroke(_sunk, s, deep_fill, ROAD_WIDTH)
+			var fill := deep_fill
+			if s.retiring:
+				fill.a *= 0.38
+			_stroke(_sunk, s, fill, ROAD_WIDTH)
 	_draw_dashes(_sunk, Types.EdgeState.DEEP)
+	_draw_dashes(_sunk, Types.EdgeState.DEEP, true)
 
 
 func _draw_highways() -> void:
 	_ensure()
-	for route_id in GraphManager.get_highway_ids():
+	var route_ids: Array = GraphManager.get_highway_ids(true)
+	route_ids.sort()
+	for route_id in route_ids:
 		var route: Dictionary = GraphManager.get_highway_route(route_id)
 		var points: PackedVector2Array = route.points
 		if points.size() < 2:
 			continue
+		var retiring: bool = route.retiring
 		var ramp_start_length: float = route.ramp_start_length
 		var ramp_end_length: float = route.ramp_end_length
 		var body_points := _slice_highway_points(points, ramp_start_length,
 				route.length - ramp_end_length)
-		_draw_highway_supports(body_points)
+		_draw_highway_supports(body_points, retiring)
 		_highway_layer.draw_polyline(_raised_highway(points, 9.0,
 				ramp_start_length, ramp_end_length),
-				HIGHWAY_SHADOW, HIGHWAY_BASE_WIDTH + 4.0, true)
+				_retiring_color(HIGHWAY_SHADOW, retiring), HIGHWAY_BASE_WIDTH + 4.0, true)
 		_highway_layer.draw_polyline(_raised_highway(points, 5.0,
 				ramp_start_length, ramp_end_length),
-				HIGHWAY_UNDERSIDE, HIGHWAY_BASE_WIDTH, true)
-		_highway_layer.draw_polyline(points, HIGHWAY_RAIL, HIGHWAY_BASE_WIDTH, true)
-		_highway_layer.draw_polyline(points, HIGHWAY_SURFACE, HIGHWAY_SURFACE_WIDTH, true)
+				_retiring_color(HIGHWAY_UNDERSIDE, retiring), HIGHWAY_BASE_WIDTH, true)
+		_highway_layer.draw_polyline(points, _retiring_color(HIGHWAY_RAIL, retiring), HIGHWAY_BASE_WIDTH, true)
+		_highway_layer.draw_polyline(points, _retiring_color(HIGHWAY_SURFACE, retiring), HIGHWAY_SURFACE_WIDTH, true)
 		_highway_layer.draw_polyline(_offset_highway(points, -HIGHWAY_SURFACE_WIDTH * 0.5 - 1.2),
-				HIGHWAY_TOP_EDGE, 1.4, true)
+				_retiring_color(HIGHWAY_TOP_EDGE, retiring), 1.4, true)
 		_highway_layer.draw_polyline(_offset_highway(points, HIGHWAY_SURFACE_WIDTH * 0.5 + 1.2),
-				HIGHWAY_BOTTOM_EDGE, 1.8, true)
+				_retiring_color(HIGHWAY_BOTTOM_EDGE, retiring), 1.8, true)
 		var markings := PackedVector2Array()
 		_dash_into(markings, points, DASH)
 		if not markings.is_empty():
-			_highway_layer.draw_multiline(markings, HIGHWAY_MARK, MARK_WIDTH, true)
+			_highway_layer.draw_multiline(markings, _retiring_color(HIGHWAY_MARK, retiring), MARK_WIDTH, true)
 		_draw_highway_merge(route.node_a)
 		_draw_highway_merge(route.node_b)
+
+
+static func _retiring_color(color: Color, retiring: bool) -> Color:
+	if retiring:
+		color.a *= 0.38
+	return color
 
 
 static func _slice_highway_points(points: PackedVector2Array, start_distance: float,
@@ -234,7 +255,7 @@ static func _highway_endpoint_arms(pieces: Array, node_id: int) -> Array:
 	return arms
 
 
-func _draw_highway_supports(points: PackedVector2Array) -> void:
+func _draw_highway_supports(points: PackedVector2Array, retiring: bool = false) -> void:
 	var distance_to_pier := HIGHWAY_PIER_SPACING * 0.5
 	var traversed := 0.0
 	for i in range(1, points.size()):
@@ -248,19 +269,19 @@ func _draw_highway_supports(points: PackedVector2Array) -> void:
 			var position := a.lerp(b, t)
 			if position.distance_to(points[0]) > 42.0 and position.distance_to(points[-1]) > 42.0 \
 					and not _near_map_point(position):
-				_draw_highway_pier(position)
+				_draw_highway_pier(position, retiring)
 			distance_to_pier += HIGHWAY_PIER_SPACING
 		traversed += segment_length
 
 
-func _draw_highway_pier(position: Vector2) -> void:
+func _draw_highway_pier(position: Vector2, retiring: bool = false) -> void:
 	var top := position + Vector2(0.0, 7.0)
 	var foot := position + Vector2(0.0, HIGHWAY_PIER_HEIGHT)
 	_highway_layer.draw_line(top + Vector2(4.0, 3.0), foot + Vector2(4.0, 3.0),
-			Color(0.09, 0.15, 0.19, 0.14), 7.0, true)
-	_highway_layer.draw_line(top, foot, Color(0.22, 0.35, 0.43, 0.72), 5.0, true)
+			_retiring_color(Color(0.09, 0.15, 0.19, 0.14), retiring), 7.0, true)
+	_highway_layer.draw_line(top, foot, _retiring_color(Color(0.22, 0.35, 0.43, 0.72), retiring), 5.0, true)
 	_highway_layer.draw_line(top + Vector2(-1.0, 0.0), foot + Vector2(-1.0, 0.0),
-			Color(0.91, 0.97, 1.0, 0.62), 1.2, true)
+			_retiring_color(Color(0.91, 0.97, 1.0, 0.62), retiring), 1.2, true)
 	_highway_layer.draw_line(foot + Vector2(-6.0, 0.0), foot + Vector2(6.0, 0.0),
 			Color(0.18, 0.29, 0.36, 0.72), 3.0, true)
 
@@ -323,11 +344,16 @@ func _ensure() -> void:
 	_road_pieces = _pieces()
 	_strokes = _build_strokes(_road_pieces)
 	_dashes = {}
+	_retiring_dashes = {}
 	for st in [Types.EdgeState.DRY, Types.EdgeState.SHALLOW, Types.EdgeState.DEEP]:
 		_dashes[st] = PackedVector2Array()
+		_retiring_dashes[st] = PackedVector2Array()
 	var near := {}
 	for s in _strokes:
-		_dash_into(_dashes[s.state], s.points, _dash_len(s.state))
+		if s.retiring:
+			_dash_into(_retiring_dashes[s.state], s.points, _dash_len(s.state))
+		else:
+			_dash_into(_dashes[s.state], s.points, _dash_len(s.state))
 		var mine := {}  # ô quanh nét: lan can chỉ dựng cho nét có ô nước ở gần
 		for p in s.points:
 			var c := GraphManager.cell_of(p)
@@ -346,12 +372,13 @@ func _ensure() -> void:
 
 func _roads_signature() -> PackedInt64Array:
 	var sig := PackedInt64Array()
-	for eid in GraphManager.get_edge_ids():
+	for eid in GraphManager.get_edge_ids(true):
 		var e := GraphManager.get_edge(eid)
 		sig.append(eid)
 		sig.append(e.node_a)
 		sig.append(e.node_b)
 		sig.append(e.state)
+		sig.append(int(e.pending_removal))
 	return sig
 
 
@@ -371,7 +398,9 @@ func _build_strokes(pieces: Array) -> Array:
 	var link := {}  # Vector2i(mảnh, đầu) -> Vector2i(mảnh kia, đầu kia)
 	for k in at:
 		var l: Array = at[k]
-		if l.size() == 2 and l[0][0] != l[1][0] and pieces[l[0][0]].state == pieces[l[1][0]].state:
+		if l.size() == 2 and l[0][0] != l[1][0] \
+				and pieces[l[0][0]].state == pieces[l[1][0]].state \
+				and pieces[l[0][0]].retiring == pieces[l[1][0]].retiring:
 			link[Vector2i(l[0][0], l[0][1])] = Vector2i(l[1][0], l[1][1])
 			link[Vector2i(l[1][0], l[1][1])] = Vector2i(l[0][0], l[0][1])
 	var used := {}
@@ -407,7 +436,8 @@ func _build_strokes(pieces: Array) -> Array:
 					break
 				cur = nx.x
 				enter = nx.y
-			out.append({points = pts, state = pieces[i].state, cap_a = cap_a, cap_b = cap_b})
+			out.append({points = pts, state = pieces[i].state, cap_a = cap_a, cap_b = cap_b,
+					retiring = pieces[i].retiring})
 	return out
 
 
@@ -431,17 +461,22 @@ func _dash_len(state: int) -> float:
 
 
 # Vạch giữa đường theo trạng thái ngập: mọi gạch của một kiểu vẽ bằng một lệnh draw_multiline.
-func _draw_dashes(ci: CanvasItem, state: int) -> void:
-	var segs: PackedVector2Array = _dashes.get(state, PackedVector2Array())
+func _draw_dashes(ci: CanvasItem, state: int, retiring: bool = false) -> void:
+	var dash_set: Dictionary = _retiring_dashes if retiring else _dashes
+	var segs: PackedVector2Array = dash_set.get(state, PackedVector2Array())
 	if segs.is_empty():
 		return
+	var color: Color
 	match state:
 		Types.EdgeState.SHALLOW:
-			ci.draw_multiline(segs, SHALLOW_MARK_COLOR, SHALLOW_MARK_WIDTH)
+			color = SHALLOW_MARK_COLOR
 		Types.EdgeState.DEEP:
-			ci.draw_multiline(segs, deep_mark, MARK_WIDTH)
+			color = deep_mark
 		_:
-			ci.draw_multiline(segs, DRY_MARK_COLOR, MARK_WIDTH)
+			color = DRY_MARK_COLOR
+	if retiring:
+		color.a *= 0.38
+	ci.draw_multiline(segs, color, SHALLOW_MARK_WIDTH if state == Types.EdgeState.SHALLOW else MARK_WIDTH)
 
 
 # Cắt nét thành gạch dài dash, cách nhau dash, nối thêm vào out (từng cặp điểm đầu, cuối).
@@ -472,29 +507,55 @@ func _dash_into(out: PackedVector2Array, pts: PackedVector2Array, dash: float) -
 func _pieces() -> Array:
 	var out := []
 	var nodes := {}
-	for eid in GraphManager.get_edge_ids():
+	for eid in GraphManager.get_edge_ids(true):
 		var e := GraphManager.get_edge(eid)
 		nodes[e.node_a] = true
 		nodes[e.node_b] = true
 	for id in nodes:
-		var edges := GraphManager.get_edges_of(id)
+		var edges := GraphManager.get_edges_of(id, true)
 		var n := GraphManager.get_map_node(id)
-		if n.kind == Types.NodeKind.ROAD and edges.size() == 2:
+		var has_roundabout_edge := false
+		for eid in edges:
+			if GraphManager.get_edge(eid).is_roundabout:
+				has_roundabout_edge = true
+				break
+		if n.kind == Types.NodeKind.ROAD and edges.size() == 2 and not has_roundabout_edge:
 			var e1 := GraphManager.get_edge(edges[0])
 			var e2 := GraphManager.get_edge(edges[1])
 			var m1 := _mid(e1)
 			var m2 := _mid(e2)
 			out.append({points = _bezier(m1, n.pos, m2, 0.0, 0.5), state = e1.state,
-					cap_a = true, cap_b = true, node_id = id})
+					cap_a = true, cap_b = true, node_id = id, retiring = e1.pending_removal})
 			out.append({points = _bezier(m1, n.pos, m2, 0.5, 1.0), state = e2.state,
-					cap_a = true, cap_b = true, node_id = id})
+					cap_a = true, cap_b = true, node_id = id, retiring = e2.pending_removal})
 		else:
 			for eid in edges:
 				var e := GraphManager.get_edge(eid)
 				var other := e.other_end(id)
-				out.append({points = PackedVector2Array([_end(id, other), _mid(e)]), state = e.state,
-						cap_a = not _is_gated_point(id), cap_b = true, node_id = id})
+				var points := _roundabout_half(e, id) if e.is_roundabout \
+						else PackedVector2Array([_end(id, other), _mid(e)])
+				out.append({points = points, state = e.state,
+						cap_a = not _is_gated_point(id), cap_b = true, node_id = id,
+						retiring = e.pending_removal})
 	return out
+
+
+func _roundabout_half(edge: Edge, node_id: int) -> PackedVector2Array:
+	var points := edge.curve.duplicate()
+	if edge.node_b == node_id:
+		points.reverse()
+	var half_length := edge.length * 0.5
+	var traversed := 0.0
+	var half := PackedVector2Array([points[0]])
+	for i in range(1, points.size()):
+		var segment_length := points[i - 1].distance_to(points[i])
+		if traversed + segment_length >= half_length:
+			var t := (half_length - traversed) / segment_length
+			half.append(points[i - 1].lerp(points[i], t))
+			return half
+		half.append(points[i])
+		traversed += segment_length
+	return half
 
 
 func _mid(e: Edge) -> Vector2:
@@ -519,7 +580,8 @@ func _draw_stubs() -> void:
 		return
 	for id in GraphManager.get_node_ids():
 		var n := GraphManager.get_map_node(id)
-		if n == null or n.kind == Types.NodeKind.HUB or n.gate == Vector2i.ZERO or GraphManager.get_gate_node(id) != -1:
+		if n == null or n.kind == Types.NodeKind.HUB or n.gate == Vector2i.ZERO \
+				or GraphManager.get_gate_node(id) != -1 or not GraphManager.get_edges_of(id, true).is_empty():
 			continue
 		var d := Vector2(n.gate).normalized()
 		var r := GraphManager.point_radius(id)
@@ -578,7 +640,7 @@ func _build_rails() -> void:
 		return
 	var off := (ROAD_WIDTH + RAIL_WIDTH) / 2.0
 	for s in _strokes:
-		if s.state == Types.EdgeState.DEEP or not _any_wet(s.cells):
+		if s.retiring or s.state == Types.EdgeState.DEEP or not _any_wet(s.cells):
 			continue  # nét chìm, hoặc quanh nét không có ô nước: không có cầu
 		var pts: PackedVector2Array = s.points
 		var runs := []  # mỗi đoạn trên nước: [các điểm tâm đường, pháp tuyến tại từng điểm]

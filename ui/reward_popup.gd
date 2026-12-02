@@ -341,6 +341,18 @@ func set_backend_hooks(get_offers_fn: Callable, choose_card_fn: Callable) -> voi
 	_choose_card_fn = choose_card_fn
 
 
+func reset_for_new_run() -> void:
+	if _pop_tween != null and _pop_tween.is_valid():
+		_pop_tween.kill()
+	_offers.clear()
+	_submitting = false
+	_selected_card_id = &""
+	_error_message = ""
+	_last_errors = PackedStringArray()
+	_clear_cards()
+	_set_error("")
+
+
 func sync_from_backend() -> bool:
 	var offers: Array = []
 	if _get_offers_fn.is_valid():

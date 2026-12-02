@@ -312,6 +312,9 @@ func _test_card_draft_valid_and_lock() -> void:
 	_check(selected_signals == [&"boat_fleet_ferry"], "card_selected phát đúng 1 lần khi được chấp nhận")
 	_check(bool(popup.call("is_selection_locked")), "sau khi chọn thành công, mọi thẻ đều bị khóa")
 	_check(buttons.all(func(b: Button) -> bool: return b.disabled), "không thể bấm tiếp thẻ khác sau khi đã chọn")
+	popup.call("reset_for_new_run")
+	_check(not bool(popup.call("is_selection_locked")) and popup.call("get_card_buttons").is_empty(),
+			"bắt đầu ván mới xóa trạng thái đã chọn và các thẻ cũ")
 
 	var offers_wave_8 := [
 		{
@@ -622,6 +625,20 @@ func _test_ui_root_framing_and_signal_order() -> void:
 	await _frames(2)
 	_check(String(ui.get("current_view")) == "reward" and reward_ctrl.call("get_last_errors").is_empty(),
 			"khi state CARD_DRAFT phát trước card_offers_ready trong cùng frame, không bị báo lỗi giả")
+
+	var chosen_buttons: Array[Button] = reward_ctrl.call("get_card_buttons")
+	chosen_buttons[0].pressed.emit()
+	_check(bool(reward_ctrl.call("is_selection_locked")), "sau khi chọn thẻ draft, UI khóa lựa chọn")
+	ui.call("_on_started")
+	_check(not bool(reward_ctrl.call("is_selection_locked"))
+			and reward_ctrl.call("get_rendered_offers").is_empty(),
+			"khi bắt đầu ván mới, UIRoot xóa thẻ cũ và mở khóa lựa chọn")
+	ui.call("_on_card_offers_ready", sample_offers)
+	await _frames(1)
+	var replay_buttons: Array[Button] = reward_ctrl.call("get_card_buttons")
+	_check(replay_buttons.size() == Config.CARD_CHOICES_COUNT
+			and replay_buttons.all(func(button: Button) -> bool: return not button.disabled),
+			"draft của ván mới hiển thị lại đủ 4 thẻ có thể chọn")
 
 	# Thứ tự C: mở draft nhưng backend thực sự không gửi offers cả sau hết frame -> hiện lỗi rõ ràng.
 	ui.call("_show", "hud")

@@ -4,8 +4,10 @@ extends Node2D
 
 const ISLAND_COLOR := Color('#cfe3b4')
 const ISLAND_EDGE := Color('#a9c78c')
-const ISLAND_RADIUS := {2: 8.0, 3: 24.0}  # đảo vòng 2×2 ở góc chung bốn ô; vòng 3×3 ở ô giữa, sát mép trong của vòng
+const ISLAND_RADIUS := {2: 8.0}
 const ARROW_COLOR := Color('#9fb3bd')
+const SHALLOW_ARROW_COLOR := Color('#b9862b')
+const DEEP_ARROW_COLOR := Color('#d8f0fb')
 const ARROW_SIZE := 4.0
 const ISLAND_EDGE_WIDTH := 1.5
 const GREEN := Color('#34c759')
@@ -27,11 +29,13 @@ var _phases := {}  # nút đèn -> trục ngang đang xanh không (lúc vẽ l�
 func _ready() -> void:
 	EventBus.road_changed.connect(_rebuild)
 	EventBus.game_started.connect(_rebuild)
+	EventBus.edge_state_changed.connect(_on_edge_state_changed)
 	_rebuild()
 
 
 func _rebuild() -> void:
 	_rings = GraphManager.get_rings().duplicate()
+	_rings.append_array(GraphManager.get_retiring_rings())
 	_lights.clear()
 	for id in GraphManager.get_road_ids():
 		if RescueManager.junction_kind(id) == RescueManager.JUNCTION_LIGHT:
@@ -47,20 +51,48 @@ func _process(_delta: float) -> void:
 			return
 
 
+func _on_edge_state_changed(edge_id: int, _state: int) -> void:
+	for ring in _rings:
+		if not ring.get("retiring", false) and ring.edges.has(edge_id):
+			queue_redraw()
+			return
+
+
 func _draw() -> void:
 	_phases.clear()
 	for r in _rings:
 		var radius: float = ISLAND_RADIUS[r.size]
-		draw_circle(r.center, radius + ISLAND_EDGE_WIDTH, ISLAND_EDGE)
-		draw_circle(r.center, radius, ISLAND_COLOR)
-		var ids: Array = r.nodes
-		for k in ids.size():  # mũi tên chiều chạy ở giữa mỗi cạnh vòng
-			var a: Vector2 = GraphManager.get_map_node(ids[k]).pos
-			var b: Vector2 = GraphManager.get_map_node(ids[(k + 1) % ids.size()]).pos
-			var d := a.direction_to(b)
+		var retiring: bool = r.get("retiring", false)
+		draw_circle(r.center, radius + ISLAND_EDGE_WIDTH, _ring_color(ISLAND_EDGE, retiring))
+		draw_circle(r.center, radius, _ring_color(ISLAND_COLOR, retiring))
+		var positions: Array[Vector2] = []
+		if retiring:
+			for i in r.node_positions.size():
+				var position: Vector2 = r.node_positions[i]
+				positions.append(position)
+		else:
+			for id in r.nodes:
+				var node := GraphManager.get_map_node(id)
+				if node != null:
+					positions.append(node.pos)
+		for k in positions.size():  # mũi tên chiều chạy ở giữa mỗi cạnh vòng
+			var a: Vector2 = positions[k]
+			var b: Vector2 = positions[(k + 1) % positions.size()]
+			var corner: Vector2 = a + b - r.center
+			var d := a.direction_to(corner)
 			var p := d.rotated(PI / 2.0)
-			var m := (a + b) / 2.0
-			draw_colored_polygon(PackedVector2Array([m + d * ARROW_SIZE, m - d * ARROW_SIZE + p * ARROW_SIZE, m - d * ARROW_SIZE - p * ARROW_SIZE]), ARROW_COLOR)
+			var m := a.lerp(corner, 0.5)
+			var arrow_color := ARROW_COLOR
+			if not retiring:
+				var edge = GraphManager.get_edge(r.edges[k])
+				if edge != null:
+					match edge.state:
+						Types.EdgeState.SHALLOW:
+							arrow_color = SHALLOW_ARROW_COLOR
+						Types.EdgeState.DEEP:
+							arrow_color = DEEP_ARROW_COLOR
+			draw_colored_polygon(PackedVector2Array([m + d * ARROW_SIZE, m - d * ARROW_SIZE + p * ARROW_SIZE, m - d * ARROW_SIZE - p * ARROW_SIZE]),
+					_ring_color(arrow_color, retiring))
 	for id in _lights:
 		var n := GraphManager.get_map_node(id)
 		if n == null:
@@ -83,3 +115,9 @@ func _draw() -> void:
 		draw_rect(pole, POLE_COLOR)
 		draw_circle(pole.position + Vector2(POLE_SIZE.x / 2.0, POLE_SIZE.y * 0.28), DOT_RADIUS, GREEN if h_green else RED)
 		draw_circle(pole.position + Vector2(POLE_SIZE.x / 2.0, POLE_SIZE.y * 0.72), DOT_RADIUS, GREEN if v_green else RED)
+
+
+static func _ring_color(color: Color, retiring: bool) -> Color:
+	if retiring:
+		color.a *= 0.38
+	return color
